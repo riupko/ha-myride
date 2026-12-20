@@ -60,7 +60,8 @@ My Ride K-12 turned off the username/password sign-in (`USER_PASSWORD_AUTH`) tha
 ## Security & Privacy
 
 * **100% Local Execution:** All network communication goes directly from your local Home Assistant instance to the official Tyler Tech endpoints (`https://myridek12.tylerapi.com` and Cognito). No intermediate servers, proxies, or analytics trackers are used.
-* **Storage:** Your password is never seen or stored by Home Assistant; you type it only on the My Ride K-12 login page. The Cognito refresh token is stored in the config entry (Home Assistant's `.storage`), so the integration can renew access after a restart. Access and ID tokens are held in memory.
+* **Storage:** Your password is never seen or stored by Home Assistant; you type it only on the My Ride K-12 login page. The Cognito refresh token is stored in the config entry (Home Assistant's `.storage`, in plain text like other integrations' credentials, so it is also in your backups), so the integration can renew access after a restart. Access and ID tokens are held in memory. If the refresh token is rejected, Home Assistant asks you to re-authenticate.
+* **Recorded data:** The entities hold student names, stop locations, the driver's name and bus positions, and each live bus position fires a `myride_telemetry_updated` event; Home Assistant's recorder keeps both by default. To keep the events out of the database, add `myride_telemetry_updated` to `recorder: exclude: event_types:`.
 * **Log Sanitization:** Sensitive private data (e.g., student names, home addresses, coordinates, and Cognito Bearer headers) are filtered and never logged to `homeassistant.log`, even when debug logging is active.
 
 ---
