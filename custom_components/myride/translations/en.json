@@ -12,14 +12,14 @@
         "title": "Sign in to My Ride K-12",
         "description": "My Ride K-12 only allows signing in on its website, so this takes a copy and paste.\n\n1. In your browser, press F12, open the **Network** tab and tick **Preserve log**.\n2. In that tab, open [this sign-in link]({auth_url}) and sign in.\n3. The website will show its own page. In the Network list, find the row that starts with `login-callback?code=`, right-click it and choose **Copy URL** (or open the `authorize` row and copy its `location` response header). It starts with `{callback_prefix}`.\n4. Paste it below within 5 minutes. The code works once.",
         "data": {
-          "callback_url": "Callback URL (or just the code)"
+          "callback_url": "Callback URL"
         }
       },
       "reauth_confirm": {
         "title": "Sign in to My Ride K-12 again",
         "description": "Home Assistant's My Ride K-12 sign-in has expired, or was made with a password, which My Ride no longer accepts.\n\n1. In your browser, press F12, open the **Network** tab and tick **Preserve log**.\n2. In that tab, open [this sign-in link]({auth_url}) and sign in.\n3. The website will show its own page. In the Network list, find the row that starts with `login-callback?code=`, right-click it and choose **Copy URL** (or open the `authorize` row and copy its `location` response header). It starts with `{callback_prefix}`.\n4. Paste it below within 5 minutes. The code works once.",
         "data": {
-          "callback_url": "Callback URL (or just the code)"
+          "callback_url": "Callback URL"
         }
       },
       "select_district": {

@@ -64,9 +64,11 @@ class MyRideConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def _async_sign_in(self, user_input: Dict[str, Any]) -> Tuple[Optional[List[str]], Dict[str, str]]:
         """Exchange the pasted callback for tokens. Return (districts, errors)."""
         code, state = parse_callback(user_input.get(CONF_CALLBACK_URL, ""))
-        if not code:
+        if not code or state is None:
+            # Only the full callback URL carries the state that ties the code to this flow's link;
+            # a bare code could come from someone else's sign-in (login CSRF).
             return None, {"base": "invalid_callback"}
-        if state is not None and state != self._state:
+        if state != self._state:
             # A callback from another sign-in (e.g. the website's own) can't be exchanged here.
             return None, {"base": "state_mismatch"}
 

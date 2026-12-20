@@ -81,7 +81,7 @@ def build_authorize_url(state: str, code_challenge: str, site: Optional[str] = N
 
 
 def parse_callback(value: str) -> Tuple[Optional[str], Optional[str]]:
-    """Extract (code, state) from the pasted callback URL, or accept a bare code."""
+    """Extract (code, state) from the pasted callback URL; a bare code comes back with state None."""
     value = (value or "").strip()
     if not value:
         return None, None

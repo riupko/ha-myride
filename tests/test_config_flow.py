@@ -124,15 +124,25 @@ async def test_sign_in_exchanges_code_with_chosen_site(site, client_id, redirect
 
 @pytest.mark.asyncio
 @patch("custom_components.myride.config_flow.MyRideAPI")
-async def test_sign_in_step_accepts_bare_code(mock_api_class):
+@pytest.mark.parametrize(
+    "pasted",
+    [
+        " mock-code ",  # a bare code
+        "https://myridek12.tylerapp.com/authentication/login-callback?code=mock-code",  # no state
+    ],
+)
+async def test_sign_in_step_rejects_code_without_state(mock_api_class, pasted):
+    """Only a callback carrying this flow's state is exchanged, so a code from someone else's
+    sign-in (login CSRF) can't link Home Assistant to their account."""
     api = mock_api(mock_api_class, districts=["district-123"])
     flow = create_flow()
     await flow.async_step_user({CONF_SIGNIN_SITE: "generic"})
 
-    result = await flow.async_step_sign_in({"callback_url": " mock-code "})
+    result = await flow.async_step_sign_in({"callback_url": pasted})
 
-    assert result["type"] == "create_entry"
-    api.async_exchange_code.assert_awaited_once_with("mock-code", flow._code_verifier)
+    assert result["step_id"] == "sign_in"
+    assert result["errors"] == {"base": "invalid_callback"}
+    api.async_exchange_code.assert_not_called()
 
 @pytest.mark.asyncio
 @patch("custom_components.myride.config_flow.MyRideAPI")
