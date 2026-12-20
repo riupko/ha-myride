@@ -4,6 +4,7 @@ from custom_components.myride.sensor import (
     MyRideNextStopSensor,
     MyRideBusStatusSensor,
     MyRideDistanceSensor,
+    async_setup_entry,
 )
 
 def create_mock_coordinator(student_data, bus_data=None, completed_stops=None):
@@ -246,3 +247,41 @@ async def test_sensors_with_embedded_am_route_name():
 
 
 
+
+
+def _student(runs):
+    return [{"StudentId": 111, "FirstName": "Jane", "LastName": "Doe", "RunInfo": runs}]
+
+
+def _setup_args(coordinator):
+    """hass/entry for a platform's async_setup_entry, capturing the coordinator listener it registers."""
+    hass = MagicMock()
+    hass.data = {"myride": {"test_entry": coordinator}}
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    listeners = []
+    remove_listener = MagicMock(name="remove_listener")
+    coordinator.async_add_listener = MagicMock(side_effect=lambda cb, *a: listeners.append(cb) or remove_listener)
+    added = []
+    return hass, entry, listeners, remove_listener, added, lambda entities, *a: added.extend(entities)
+
+@pytest.mark.asyncio
+async def test_sensors_added_when_a_run_appears_after_setup():
+    """With no runs at setup (e.g. school break), a run that appears later gets its sensors without a reload."""
+    coordinator = create_mock_coordinator(_student([]))
+    hass, entry, listeners, remove_listener, added, add_entities = _setup_args(coordinator)
+
+    await async_setup_entry(hass, entry, add_entities)
+    assert added == []
+    entry.async_on_unload.assert_called_once_with(remove_listener)
+
+    coordinator.data["students"] = _student([{"RunId": 999, "RunName": "Route 10 AM"}])
+    listeners[0]()
+    assert [e.unique_id for e in added] == [
+        "myride_111_999_next_stop",
+        "myride_111_999_bus_status",
+        "myride_111_999_distance",
+    ]
+
+    listeners[0]()
+    assert len(added) == 3

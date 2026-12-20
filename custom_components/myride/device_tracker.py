@@ -14,7 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 import homeassistant.util.dt as dt_util
 
 from .const import DOMAIN, get_field, DEFAULT_GPS_ACCURACY, get_run_display_name, get_time_suffix
-from .__init__ import MyRideDataUpdateCoordinator
+from .__init__ import MyRideDataUpdateCoordinator, async_track_run_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,29 +42,15 @@ async def async_setup_entry(
     except Exception as err:
         _LOGGER.debug("Could not clean up entity registry: %s", err)
 
-    entities = []
-    students = get_field(coordinator.data, "students", [])
-
-    for student in students:
-        student_id = get_field(student, "studentId")
-        if student_id is None:
-            continue
-        first_name = get_field(student, "firstName", "")
-        last_name = get_field(student, "lastName", "")
-        student_name = f"{first_name} {last_name}".strip()
-
-        run_info = get_field(student, "runInfo", [])
-        for run in run_info:
-            run_id = get_field(run, "runId")
-            if run_id is None:
-                continue
-
-            # Add dynamic student route tracker (follows vehicle swaps automatically)
-            entities.append(
-                MyRideStudentBusTracker(coordinator, student_id, student_name, run_id)
-            )
-
-    async_add_entities(entities)
+    # One student route tracker per run (follows vehicle swaps automatically)
+    async_track_run_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda student_id, student_name, run_id: [
+            MyRideStudentBusTracker(coordinator, student_id, student_name, run_id)
+        ],
+    )
 
 
 def _compute_staleness(log_time_str: Optional[str]) -> tuple[bool, Optional[int]]:

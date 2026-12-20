@@ -21,7 +21,7 @@ from .const import (
     meters_to_miles,
     meters_to_feet,
 )
-from .__init__ import MyRideDataUpdateCoordinator
+from .__init__ import MyRideDataUpdateCoordinator, async_track_run_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,28 +45,16 @@ async def async_setup_entry(
 ) -> None:
     """Set up My Ride K-12 sensors from config entry."""
     coordinator: MyRideDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = []
-
-    students = get_field(coordinator.data, "students", [])
-    for student in students:
-        student_id = get_field(student, "studentId")
-        if student_id is None:
-            continue
-        first_name = get_field(student, "firstName", "")
-        last_name = get_field(student, "lastName", "")
-        student_name = f"{first_name} {last_name}".strip()
-        
-        run_info = get_field(student, "runInfo", [])
-        for run in run_info:
-            run_id = get_field(run, "runId")
-            if run_id is None:
-                continue
-
-            entities.append(MyRideNextStopSensor(coordinator, student_id, student_name, run_id))
-            entities.append(MyRideBusStatusSensor(coordinator, student_id, student_name, run_id))
-            entities.append(MyRideDistanceSensor(coordinator, student_id, student_name, run_id))
-
-    async_add_entities(entities)
+    async_track_run_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda student_id, student_name, run_id: [
+            MyRideNextStopSensor(coordinator, student_id, student_name, run_id),
+            MyRideBusStatusSensor(coordinator, student_id, student_name, run_id),
+            MyRideDistanceSensor(coordinator, student_id, student_name, run_id),
+        ],
+    )
 
 
 

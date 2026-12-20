@@ -4,7 +4,7 @@ import asyncio
 import aiohttp
 import json
 from datetime import timedelta, datetime
-from typing import Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional
 from urllib.parse import quote
 
 from homeassistant.config_entries import ConfigEntry
@@ -108,6 +108,41 @@ def _async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, students:
                     )
     except Exception as err:
         _LOGGER.debug("Entity ID migration skipped: %s", type(err).__name__)
+
+def async_track_run_entities(
+    entry: ConfigEntry,
+    coordinator: "MyRideDataUpdateCoordinator",
+    async_add_entities: Callable[[list], None],
+    make_entities: Callable[[Any, str, Any], list],
+) -> None:
+    """Add a platform's entities for each student run, now and whenever a new run appears.
+
+    Runs can be missing at setup (e.g. during a school break), so each coordinator update adds
+    entities for runs not seen before, without a reload.
+    """
+    known: set = set()
+
+    def add_new_runs() -> None:
+        new_entities: list = []
+        for student in get_field(coordinator.data, "students", []) or []:
+            student_id = get_field(student, "studentId")
+            if student_id is None:
+                continue
+            first_name = get_field(student, "firstName", "")
+            last_name = get_field(student, "lastName", "")
+            student_name = f"{first_name} {last_name}".strip()
+            for run in get_field(student, "runInfo", []) or []:
+                run_id = get_field(run, "runId")
+                if run_id is None or (student_id, run_id) in known:
+                    continue
+                known.add((student_id, run_id))
+                new_entities.extend(make_entities(student_id, student_name, run_id))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    add_new_runs()
+    entry.async_on_unload(coordinator.async_add_listener(add_new_runs))
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up My Ride K-12 from a config entry."""

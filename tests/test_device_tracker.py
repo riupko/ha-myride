@@ -265,3 +265,38 @@ async def test_student_bus_tracker_embedded_am_in_route_name():
     assert tracker_pm.name == "Sam Taylor Bus (Campus PM)"
     assert tracker_pm.suggested_object_id == "sam_taylor_bus_pm"
 
+
+
+def _student(runs):
+    return [{"StudentId": 111, "FirstName": "Jane", "LastName": "Doe", "RunInfo": runs}]
+
+
+def _setup_args(coordinator):
+    """hass/entry for a platform's async_setup_entry, capturing the coordinator listener it registers."""
+    hass = MagicMock()
+    hass.data = {"myride": {"test_entry": coordinator}}
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    listeners = []
+    remove_listener = MagicMock(name="remove_listener")
+    coordinator.async_add_listener = MagicMock(side_effect=lambda cb, *a: listeners.append(cb) or remove_listener)
+    added = []
+    return hass, entry, listeners, remove_listener, added, lambda entities, *a: added.extend(entities)
+
+@pytest.mark.asyncio
+async def test_tracker_added_when_a_run_appears_after_setup():
+    """With no runs at setup (e.g. school break), a run that appears later gets its tracker without a reload."""
+    coordinator = create_mock_coordinator(_student([]), [])
+    hass, entry, listeners, remove_listener, added, add_entities = _setup_args(coordinator)
+    er.async_entries_for_config_entry.return_value = []
+
+    await async_setup_entry(hass, entry, add_entities)
+    assert added == []
+    entry.async_on_unload.assert_called_once_with(remove_listener)
+
+    coordinator.data["students"] = _student([{"RunId": 999, "RunName": "Route 10 AM"}])
+    listeners[0]()
+    assert [e.unique_id for e in added] == ["myride_111_999_bus_tracker"]
+
+    listeners[0]()
+    assert len(added) == 1
