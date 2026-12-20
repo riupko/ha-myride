@@ -27,6 +27,25 @@ class MockConfigFlow:
             "data": data,
         }
 
+    def _get_reauth_entry(self):
+        return self.reauth_entry
+
+    def async_update_reload_and_abort(self, entry, data=None):
+        return {
+            "type": "abort",
+            "reason": "reauth_successful",
+            "entry": entry,
+            "data": data,
+        }
+
+
+class ConfigEntryAuthFailed(Exception):
+    pass
+
+
+class ConfigEntryNotReady(Exception):
+    pass
+
 # Define homeassistant.util.dt mock
 class MockDtUtil:
     UTC = timezone.utc
@@ -134,7 +153,10 @@ sys.modules["homeassistant.helpers.update_coordinator"] = ha_helpers.update_coor
 sys.modules["homeassistant.helpers.entity_platform"] = ha_helpers.entity_platform
 sys.modules["homeassistant.helpers.entity_registry"] = ha_entity_registry
 sys.modules["homeassistant.const"] = ha_const
-sys.modules["homeassistant.exceptions"] = MagicMock()
+ha_exceptions = MagicMock()
+ha_exceptions.ConfigEntryAuthFailed = ConfigEntryAuthFailed
+ha_exceptions.ConfigEntryNotReady = ConfigEntryNotReady
+sys.modules["homeassistant.exceptions"] = ha_exceptions
 
 # Register util and util.dt
 sys.modules["homeassistant.util"] = ha_util

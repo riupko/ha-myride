@@ -13,15 +13,15 @@ This repository adheres to Justin's global operational profile and system conven
 ### Core Architecture & Components
 * `custom_components/myride/`
   * `__init__.py`: Component lifecycle (`async_setup_entry`, `async_unload_entry`), `MyRideDataUpdateCoordinator`, and real-time SignalR WebSocket worker task (`_async_run_signalr`).
-  * `api.py`: `MyRideAPI` handling AWS Cognito authentication (`USER_PASSWORD_AUTH`) and REST API endpoints (`/api/student`, `/api/bus`).
-  * `config_flow.py`: Home Assistant UI configuration flow, authenticating against Cognito and discovering linked school district tenants.
+  * `api.py`: `MyRideAPI` handling AWS Cognito hosted UI authentication (authorization code with PKCE, refresh token grant) and REST API endpoints (`/api/student`, `/api/bus`).
+  * `config_flow.py`: Home Assistant UI configuration flow, which shows the hosted UI sign-in link, exchanges the pasted callback URL's code for tokens, discovers linked school district tenants, and handles reauth.
   * `const.py`: Domain constants, default polling intervals, and field access helpers (`get_field`).
   * `sensor.py`: Student route sensors (`MyRideNextStopSensor`, `MyRideBusStatusSensor`).
   * `device_tracker.py`: GPS tracker entities (`MyRideBusTracker`) reporting bus location, speed, and heading.
   * `manifest.json`: Home Assistant custom integration manifest.
 
 ### Data Flow & Communication Channels
-1. **Authentication**: AWS Cognito User Pool (`us-east-1`, Client ID `3c5382gsq7g13djnejo98p2d98`). Obtains `AccessToken`, `IdToken`, and `RefreshToken`. School districts (tenants) are extracted from the `cognito:groups` JWT claim.
+1. **Authentication**: AWS Cognito User Pool (`us-east-1`, Client ID `3c5382gsq7g13djnejo98p2d98`). The app client only allows the hosted UI (`https://login.myridek12.tylerapp.com`, OAuth 2.0 authorization code + PKCE; `USER_PASSWORD_AUTH`, `USER_SRP_AUTH` and `USER_AUTH` are disabled), and its only redirect URI is the website's `/authentication/login-callback`. Tokens come from `/oauth2/token`; the refresh token is stored in the config entry and does not rotate. School districts (tenants) are extracted from the `cognito:groups` JWT claim.
 2. **REST API**:
    * Base URL: `https://myridek12.tylerapi.com`
    * `/api/student`: Student profiles, assigned routes (`runInfo`), and planned stop sequences (`stopsInfo`).

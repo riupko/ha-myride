@@ -7,8 +7,9 @@ from datetime import timedelta, datetime
 from typing import Dict, Any, List, Optional
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_USERNAME, CONF_PASSWORD, Platform
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 import homeassistant.util.dt as dt_util
@@ -16,6 +17,7 @@ import homeassistant.util.dt as dt_util
 from .const import (
     DOMAIN,
     CONF_DISTRICT_ID,
+    CONF_REFRESH_TOKEN,
     DEFAULT_POLL_INTERVAL_ACTIVE,
     DEFAULT_POLL_INTERVAL_PASSIVE,
     STOP_ARRIVAL_RADIUS_METERS,
@@ -107,24 +109,26 @@ def _async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, students:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up My Ride K-12 from a config entry."""
-    username = entry.data[CONF_USERNAME]
-    password = entry.data[CONF_PASSWORD]
     district_id = entry.data[CONF_DISTRICT_ID]
+    refresh_token = entry.data.get(CONF_REFRESH_TOKEN)
+
+    # Entries made before 0.3.0 hold a username/password, which My Ride no longer accepts.
+    # Raising ConfigEntryAuthFailed makes Home Assistant offer "Re-authenticate" on the entry.
+    if not refresh_token:
+        raise ConfigEntryAuthFailed("My Ride K-12 now requires signing in through its website; please re-authenticate.")
 
     session = async_get_clientsession(hass)
-    api = MyRideAPI(session=session, district_id=district_id)
+    api = MyRideAPI(session=session, refresh_token=refresh_token, district_id=district_id)
 
-    # Initialize auth on startup
+    # Get an access token on startup
     try:
-        await api.async_login(username, password)
+        await api.async_refresh()
     except MyRideAuthError as err:
-        _LOGGER.error("Authentication failed during setup: %s", err)
-        return False
+        raise ConfigEntryAuthFailed(str(err)) from err
     except MyRideAPIError as err:
-        _LOGGER.error("API error during setup: %s", err)
-        return False
+        raise ConfigEntryNotReady(str(err)) from err
 
-    coordinator = MyRideDataUpdateCoordinator(hass, api, username, password)
+    coordinator = MyRideDataUpdateCoordinator(hass, api)
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
@@ -152,7 +156,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
     """Coordinator to manage My Ride K-12 data updates."""
 
-    def __init__(self, hass: HomeAssistant, api: MyRideAPI, username: str, password: str) -> None:
+    def __init__(self, hass: HomeAssistant, api: MyRideAPI) -> None:
         """Initialize coordinator."""
         super().__init__(
             hass,
@@ -161,8 +165,6 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             update_interval=timedelta(seconds=DEFAULT_POLL_INTERVAL_PASSIVE),
         )
         self.api = api
-        self.username = username
-        self.password = password
         self.last_bus_fetch: datetime = dt_util.now() - timedelta(days=1)
         self.buses: Dict[str, Dict[str, Any]] = {}
         self.completed_stops: Dict[int, set] = {}
@@ -217,8 +219,8 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 
                 async with session.post(negotiate_url, headers=headers) as resp:
                     if resp.status == 401:
-                        _LOGGER.info("Cognito token expired during SignalR negotiation, attempting re-login")
-                        await self.api.async_login(self.username, self.password)
+                        _LOGGER.info("Cognito token expired during SignalR negotiation, refreshing")
+                        await self.api.async_refresh()
                         headers = self.api._get_headers()
                         async with session.post(negotiate_url, headers=headers) as retry_resp:
                             if retry_resp.status != 200:
@@ -438,12 +440,15 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             try:
                 students = await self.api.async_get_students()
             except MyRideAPIError:
-                # Token expired or invalid, attempt self-healing Cognito login
-                _LOGGER.info("Session expired or invalid, attempting Cognito re-login")
-                await self.api.async_login(self.username, self.password)
+                # Token expired or invalid, attempt self-healing token refresh
+                _LOGGER.info("Session expired or invalid, refreshing Cognito tokens")
+                await self.api.async_refresh()
                 students = await self.api.async_get_students()
-                
-        except (MyRideAuthError, MyRideAPIError) as err:
+
+        except MyRideAuthError as err:
+            # The refresh token was rejected: Home Assistant starts the reauth flow.
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except MyRideAPIError as err:
             raise UpdateFailed(f"Failed to communicate with My Ride K-12 API: {err}") from err
 
         # Re-apply any live ETAs from SignalR that are currently stored

@@ -1,8 +1,9 @@
 import pytest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, AsyncMock, patch
-from custom_components.myride import MyRideDataUpdateCoordinator
+from custom_components.myride import MyRideDataUpdateCoordinator, async_setup_entry
 from custom_components.myride.api import MyRideAPIError, MyRideAuthError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 import homeassistant.util.dt as dt_util
 
 @pytest.mark.asyncio
@@ -31,7 +32,7 @@ async def test_coordinator_passive_polling():
     
     mock_now = datetime(2026, 8, 24, 14, 0, 0, tzinfo=dt_util.UTC) # 2:00 PM
     with patch("homeassistant.util.dt.now", return_value=mock_now):
-        coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api, "test@example.com", "password")
+        coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api)
         data = await coordinator._async_update_data()
         
         assert data["has_active_run"] is False
@@ -64,7 +65,7 @@ async def test_coordinator_active_polling():
     
     mock_now = datetime(2026, 8, 24, 9, 45, 0, tzinfo=dt_util.UTC) # 9:45 AM
     with patch("homeassistant.util.dt.now", return_value=mock_now):
-        coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api, "test@example.com", "password")
+        coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api)
         data = await coordinator._async_update_data()
         
         assert data["has_active_run"] is True
@@ -73,22 +74,63 @@ async def test_coordinator_active_polling():
 
 @pytest.mark.asyncio
 async def test_coordinator_self_healing():
-    """Test coordinator attempts Cognito re-login if student API call fails with API error."""
+    """Test coordinator refreshes the Cognito tokens if student API call fails with API error."""
     mock_api = MagicMock()
-    # First call fails, second call succeeds after login
+    # First call fails, second call succeeds after the refresh
     mock_api.async_get_students = AsyncMock(side_effect=[
         MyRideAPIError("Unauthorized token"),
         [{"StudentId": 111, "RunInfo": []}]
     ])
-    mock_api.async_login = AsyncMock()
+    mock_api.async_refresh = AsyncMock()
     mock_api.async_get_buses = AsyncMock(return_value=[])
-    
-    coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api, "test@example.com", "password")
+
+    coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api)
     data = await coordinator._async_update_data()
-    
+
     assert len(data["students"]) == 1
-    mock_api.async_login.assert_called_once_with("test@example.com", "password")
+    mock_api.async_refresh.assert_called_once_with()
     assert mock_api.async_get_students.call_count == 2
+
+@pytest.mark.asyncio
+async def test_coordinator_rejected_refresh_starts_reauth():
+    """A rejected refresh token raises ConfigEntryAuthFailed, so Home Assistant asks to sign in again."""
+    mock_api = MagicMock()
+    mock_api.async_get_students = AsyncMock(side_effect=MyRideAPIError("Unauthorized token"))
+    mock_api.async_refresh = AsyncMock(side_effect=MyRideAuthError("invalid_grant"))
+
+    coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api)
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+@pytest.mark.asyncio
+async def test_setup_entry_without_refresh_token_starts_reauth():
+    """Entries made with a username/password before 0.3.0 go straight to reauth."""
+    entry = MagicMock()
+    entry.data = {"username": "old@example.com", "password": "old", "district_id": "district-1"}
+
+    with patch("custom_components.myride.MyRideAPI") as mock_api_class:
+        with pytest.raises(ConfigEntryAuthFailed):
+            await async_setup_entry(MagicMock(), entry)
+        mock_api_class.assert_not_called()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (MyRideAuthError("invalid_grant"), ConfigEntryAuthFailed),
+        (MyRideAPIError("Network down"), ConfigEntryNotReady),
+    ],
+)
+async def test_setup_entry_refresh_errors(error, expected):
+    entry = MagicMock()
+    entry.data = {"district_id": "district-1", "refresh_token": "stored-refresh-token"}
+
+    with patch("custom_components.myride.MyRideAPI") as mock_api_class:
+        mock_api_class.return_value.async_refresh = AsyncMock(side_effect=error)
+        with pytest.raises(expected):
+            await async_setup_entry(MagicMock(), entry)
+        assert mock_api_class.call_args.kwargs["refresh_token"] == "stored-refresh-token"
+        assert mock_api_class.call_args.kwargs["district_id"] == "district-1"
 
 @pytest.mark.asyncio
 async def test_coordinator_handle_new_location_proximity_and_event():
@@ -97,7 +139,7 @@ async def test_coordinator_handle_new_location_proximity_and_event():
     mock_hass = MagicMock()
     mock_hass.bus = MagicMock()
 
-    coordinator = MyRideDataUpdateCoordinator(mock_hass, mock_api, "test@example.com", "password")
+    coordinator = MyRideDataUpdateCoordinator(mock_hass, mock_api)
     coordinator.data = {
         "students": [
             {
@@ -173,7 +215,7 @@ async def test_coordinator_live_eta_preservation():
     ])
     mock_api.async_get_buses = AsyncMock(return_value=[])
 
-    coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api, "test@example.com", "password")
+    coordinator = MyRideDataUpdateCoordinator(MagicMock(), mock_api)
     coordinator.data = {"students": [], "buses": [], "has_active_run": False}
 
     # Simulate live ETA arrival over SignalR

@@ -13,7 +13,7 @@ This integration has been reverse-engineered from the My Ride K-12 API and authe
   * **Next Bus Stop:** Reports the name of the next scheduled stop, along with attributes for planned arrival time, actual arrival time, eta, and bus number.
   * **Bus Status:** Reports status (e.g., *On Time*, *Late*, *Early*, *Completed*, *Not Active*) and attributes like the driver's name.
 * **Dynamic Polling:** Uses a smart update coordinator that polls bus locations every **30 seconds** only when a route is scheduled to run today and the current time is active. Otherwise, it scales back to **15 minutes** (passive mode) to prevent API rate-limiting or account lockout.
-* **Self-Healing Auth:** Keeps credentials secure and handles AWS Cognito session tokens in-memory. Automatically triggers re-login and retrieves fresh Cognito access/refresh tokens in the background when sessions expire.
+* **Self-Healing Auth:** Signs in once through the My Ride K-12 website, then renews the Cognito access token with the refresh token in the background. If the refresh token is rejected, Home Assistant asks you to re-authenticate.
 
 ---
 
@@ -42,16 +42,24 @@ This integration has been reverse-engineered from the My Ride K-12 API and authe
 1. In Home Assistant, navigate to **Settings** -> **Devices & Services**.
 2. Click **Add Integration** in the bottom right corner.
 3. Search for **My Ride K-12** and select it.
-4. Enter your login credentials (the same Email and Password used in the mobile app / website).
+4. Sign in through the My Ride K-12 website. My Ride K-12 only allows sign-in through its hosted login page, and the only place it can send you afterwards is its own website, so this takes a copy and paste:
+   1. In your browser, press F12, open the **Network** tab and tick **Preserve log**.
+   2. In that tab, open the sign-in link shown in the form and sign in (the same email and password as the mobile app / website).
+   3. The website shows its own page. In the Network list, right-click the row that starts with `login-callback?code=` and choose **Copy URL**. (Or open the `authorize` row and copy its `location` response header.)
+   4. Paste it into the form within 5 minutes. The code works once.
 5. If your account is associated with multiple school districts (tenants), you will be presented with a dropdown list to choose which district to track.
 6. Click submit to complete setup. Your students, sensors, and bus trackers will be automatically discovered.
+
+### Upgrading from 0.2.x
+
+My Ride K-12 turned off the username/password sign-in (`USER_PASSWORD_AUTH`) that 0.2.x used, so 0.2.x fails with `USER_PASSWORD_AUTH flow not enabled for this client`. After upgrading, Home Assistant shows **Re-authenticate** on the existing My Ride K-12 entry. Sign in as above; your entities stay as they are, and the stored password is removed.
 
 ---
 
 ## Security & Privacy
 
 * **100% Local Execution:** All network communication goes directly from your local Home Assistant instance to the official Tyler Tech endpoints (`https://myridek12.tylerapi.com` and Cognito). No intermediate servers, proxies, or analytics trackers are used.
-* **Secure Storage:** Your login credentials are encrypted and stored in Home Assistant's secure storage. Authentication tokens are held in-memory and never written to disk.
+* **Storage:** Your password is never seen or stored by Home Assistant; you type it only on the My Ride K-12 login page. The Cognito refresh token is stored in the config entry (Home Assistant's `.storage`), so the integration can renew access after a restart. Access and ID tokens are held in memory.
 * **Log Sanitization:** Sensitive private data (e.g., student names, home addresses, coordinates, and Cognito Bearer headers) are filtered and never logged to `homeassistant.log`, even when debug logging is active.
 
 ---

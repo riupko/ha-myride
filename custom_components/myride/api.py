@@ -1,13 +1,63 @@
+import base64
+import hashlib
 import logging
+import secrets
 import jwt
 import aiohttp
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
+from urllib.parse import urlencode, urlparse, parse_qs, quote
 
 _LOGGER = logging.getLogger(__name__)
 
-COGNITO_URL = "https://cognito-idp.us-east-1.amazonaws.com/"
 API_BASE_URL = "https://myridek12.tylerapi.com"
 CLIENT_ID = "3c5382gsq7g13djnejo98p2d98"
+
+# My Ride K-12 signs in through the Cognito hosted UI (OAuth 2.0 authorization code with PKCE).
+# The app client no longer allows USER_PASSWORD_AUTH, USER_SRP_AUTH or USER_AUTH.
+AUTH_BASE_URL = "https://login.myridek12.tylerapp.com"
+AUTHORIZE_URL = f"{AUTH_BASE_URL}/oauth2/authorize"
+TOKEN_URL = f"{AUTH_BASE_URL}/oauth2/token"
+# The only redirect URI registered for the client is the website's own callback page.
+REDIRECT_URI = "https://myridek12.tylerapp.com/authentication/login-callback"
+SCOPES = "openid email phone profile aws.cognito.signin.user.admin"
+
+
+def generate_pkce() -> Tuple[str, str]:
+    """Return a PKCE (code_verifier, S256 code_challenge) pair."""
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def build_authorize_url(state: str, code_challenge: str) -> str:
+    """Build the hosted UI sign-in URL."""
+    query = urlencode(
+        {
+            "client_id": CLIENT_ID,
+            "redirect_uri": REDIRECT_URI,
+            "response_type": "code",
+            "scope": SCOPES,
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        },
+        quote_via=quote,
+    )
+    return f"{AUTHORIZE_URL}?{query}"
+
+
+def parse_callback(value: str) -> Tuple[Optional[str], Optional[str]]:
+    """Extract (code, state) from the pasted callback URL, or accept a bare code."""
+    value = (value or "").strip()
+    if not value:
+        return None, None
+    if "?" in value or value.startswith("http"):
+        query = parse_qs(urlparse(value).query)
+        code = query.get("code", [None])[0]
+        state = query.get("state", [None])[0]
+        return code, state
+    return value, None
 
 class MyRideAuthError(Exception):
     """Exception raised when authentication fails."""
@@ -40,45 +90,55 @@ class MyRideAPI:
             self._session = aiohttp.ClientSession()
         return self._session
 
-    async def async_login(self, username: str, password: str) -> List[str]:
-        """Log in via Cognito USER_PASSWORD_AUTH and return list of district IDs."""
-        session = await self._get_session()
-        
-        headers = {
-            "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
-            "Content-Type": "application/x-amz-json-1.1",
-            "User-Agent": "myridek12"
-        }
-        
-        payload = {
-            "AuthFlow": "USER_PASSWORD_AUTH",
-            "ClientId": CLIENT_ID,
-            "AuthParameters": {
-                "USERNAME": username,
-                "PASSWORD": password
+    async def async_exchange_code(self, code: str, code_verifier: str) -> List[str]:
+        """Exchange a hosted UI authorization code for tokens and return the linked district IDs."""
+        return await self._async_token_request(
+            {
+                "grant_type": "authorization_code",
+                "client_id": CLIENT_ID,
+                "code": code,
+                "redirect_uri": REDIRECT_URI,
+                "code_verifier": code_verifier,
             }
-        }
-        
-        _LOGGER.info("Attempting login to My Ride K-12 Cognito user pool")
-        
+        )
+
+    async def async_refresh(self) -> List[str]:
+        """Get a new access token with the stored refresh token and return the linked district IDs."""
+        if not self.refresh_token:
+            raise MyRideAuthError("No refresh token; sign in again.")
+        return await self._async_token_request(
+            {
+                "grant_type": "refresh_token",
+                "client_id": CLIENT_ID,
+                "refresh_token": self.refresh_token,
+            }
+        )
+
+    async def _async_token_request(self, data: Dict[str, str]) -> List[str]:
+        """POST to the Cognito OAuth token endpoint and store the tokens it returns."""
+        session = await self._get_session()
+        headers = {"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "myridek12"}
+
+        _LOGGER.info("Requesting My Ride K-12 tokens (%s)", data["grant_type"])
+
         try:
-            async with session.post(COGNITO_URL, json=payload, headers=headers) as resp:
+            async with session.post(TOKEN_URL, data=data, headers=headers) as resp:
                 resp_json = await resp.json(content_type=None)
-                
+
                 if resp.status != 200:
-                    error_type = resp_json.get("__type")
-                    msg = resp_json.get("message", "Unknown auth error")
-                    _LOGGER.warning("Authentication failed with status %s: %s", resp.status, error_type)
-                    if error_type == "NotAuthorizedException":
-                        raise MyRideAuthError(msg)
-                    raise MyRideAPIError(f"Cognito auth failed: {msg}")
-                
-                auth_result = resp_json.get("AuthenticationResult", {})
-                self.access_token = auth_result.get("AccessToken")
-                self.id_token = auth_result.get("IdToken")
-                self.refresh_token = auth_result.get("RefreshToken")
-                
-                # Parse groups/districts from the ID Token claims securely (no signature check)
+                    error = (resp_json or {}).get("error", "unknown_error")
+                    _LOGGER.warning("Token request failed with status %s: %s", resp.status, error)
+                    # invalid_grant: the code or refresh token is expired, used or revoked.
+                    if error in ("invalid_grant", "unauthorized_client"):
+                        raise MyRideAuthError(f"Sign-in was rejected ({error}); sign in again.")
+                    raise MyRideAPIError(f"Token request failed: {error}")
+
+                self.access_token = resp_json.get("access_token")
+                self.id_token = resp_json.get("id_token")
+                # A refresh grant doesn't return a new refresh token unless rotation is on.
+                self.refresh_token = resp_json.get("refresh_token") or self.refresh_token
+
+                # Parse groups/districts from the ID Token claims (no signature check)
                 try:
                     claims = jwt.decode(self.id_token, options={"verify_signature": False})
                     districts = claims.get("cognito:groups", [])
@@ -87,9 +147,9 @@ class MyRideAPI:
                 except Exception as token_err:
                     _LOGGER.error("Failed to decode Cognito ID token: %s", token_err)
                     raise MyRideAPIError("Failed to parse linked districts from token claims.")
-                    
+
         except aiohttp.ClientError as err:
-            _LOGGER.error("Network error during login request: %s", err)
+            _LOGGER.error("Network error during token request: %s", err)
             raise MyRideAPIError(f"Network error during authentication: {err}")
 
     def _get_headers(self) -> Dict[str, str]:
