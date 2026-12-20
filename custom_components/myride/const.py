@@ -10,6 +10,7 @@ DOMAIN = "myride"
 CONF_DISTRICT_ID = "district_id"
 CONF_DISTRICTS = "districts"
 CONF_REFRESH_TOKEN = "refresh_token"
+CONF_SIGNIN_SITE = "signin_site"
 
 # Polling intervals in seconds
 DEFAULT_POLL_INTERVAL_ACTIVE = 30

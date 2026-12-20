@@ -21,6 +21,38 @@ TOKEN_URL = f"{AUTH_BASE_URL}/oauth2/token"
 REDIRECT_URI = "https://myridek12.tylerapp.com/authentication/login-callback"
 SCOPES = "openid email phone profile aws.cognito.signin.user.admin"
 
+# Some districts sign in at their own My Ride address with their own Cognito app client on the
+# same hosted-UI login domain, pool, token endpoint and scopes; the FCPS client federates to the
+# district's SSO. Both values are public in each site's appsettings config.
+SIGNIN_SITES = {
+    "generic": {
+        "label": "My Ride K-12 (generic site)",
+        "client_id": CLIENT_ID,
+        "redirect_uri": REDIRECT_URI,
+    },
+    "fcps": {
+        "label": "FCPS My Ride",
+        "client_id": "4kglamo8q0625b9ppl1bi30os6",
+        "redirect_uri": "https://fcps.myridek12.tylerapp.com/authentication/login-callback",
+    },
+}
+DEFAULT_SITE = "generic"
+
+
+def resolve_site(site: Optional[str] = None) -> str:
+    """Return the sign-in site key to use: the given one if known, else generic."""
+    if site is None:
+        return DEFAULT_SITE
+    if site not in SIGNIN_SITES:
+        _LOGGER.warning("Unknown My Ride sign-in site %r; using the generic site", site)
+        return DEFAULT_SITE
+    return site
+
+
+def get_site(site: Optional[str] = None) -> Dict[str, str]:
+    """Return the label, client ID and redirect URI for a sign-in site (generic when unset or unknown)."""
+    return SIGNIN_SITES[resolve_site(site)]
+
 
 def generate_pkce() -> Tuple[str, str]:
     """Return a PKCE (code_verifier, S256 code_challenge) pair."""
@@ -30,12 +62,13 @@ def generate_pkce() -> Tuple[str, str]:
     return verifier, challenge
 
 
-def build_authorize_url(state: str, code_challenge: str) -> str:
+def build_authorize_url(state: str, code_challenge: str, site: Optional[str] = None) -> str:
     """Build the hosted UI sign-in URL."""
+    site_config = get_site(site)
     query = urlencode(
         {
-            "client_id": CLIENT_ID,
-            "redirect_uri": REDIRECT_URI,
+            "client_id": site_config["client_id"],
+            "redirect_uri": site_config["redirect_uri"],
             "response_type": "code",
             "scope": SCOPES,
             "state": state,
@@ -76,13 +109,15 @@ class MyRideAPI:
         access_token: Optional[str] = None,
         id_token: Optional[str] = None,
         refresh_token: Optional[str] = None,
-        district_id: Optional[str] = None
+        district_id: Optional[str] = None,
+        site: Optional[str] = None
     ) -> None:
         self._session = session
         self.access_token = access_token
         self.id_token = id_token
         self.refresh_token = refresh_token
         self.district_id = district_id
+        self._site_config = get_site(site)
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create ClientSession."""
@@ -95,9 +130,9 @@ class MyRideAPI:
         return await self._async_token_request(
             {
                 "grant_type": "authorization_code",
-                "client_id": CLIENT_ID,
+                "client_id": self._site_config["client_id"],
                 "code": code,
-                "redirect_uri": REDIRECT_URI,
+                "redirect_uri": self._site_config["redirect_uri"],
                 "code_verifier": code_verifier,
             }
         )
@@ -109,7 +144,7 @@ class MyRideAPI:
         return await self._async_token_request(
             {
                 "grant_type": "refresh_token",
-                "client_id": CLIENT_ID,
+                "client_id": self._site_config["client_id"],
                 "refresh_token": self.refresh_token,
             }
         )

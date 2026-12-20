@@ -42,13 +42,14 @@ This integration has been reverse-engineered from the My Ride K-12 API and authe
 1. In Home Assistant, navigate to **Settings** -> **Devices & Services**.
 2. Click **Add Integration** in the bottom right corner.
 3. Search for **My Ride K-12** and select it.
-4. Sign in through the My Ride K-12 website. My Ride K-12 only allows sign-in through its hosted login page, and the only place it can send you afterwards is its own website, so this takes a copy and paste:
+4. Choose the **sign-in site**. Most districts use the generic site (**My Ride K-12 (generic site)**); districts whose sign-in goes through their own SSO use their own site — for example **FCPS My Ride** for FCPS (`fcps.myridek12.tylerapp.com`).
+5. Sign in through the My Ride K-12 website. My Ride K-12 only allows sign-in through its hosted login page, and the only place it can send you afterwards is its own website, so this takes a copy and paste:
    1. In your browser, press F12, open the **Network** tab and tick **Preserve log**.
    2. In that tab, open the sign-in link shown in the form and sign in (the same email and password as the mobile app / website).
    3. The website shows its own page. In the Network list, right-click the row that starts with `login-callback?code=` and choose **Copy URL**. (Or open the `authorize` row and copy its `location` response header.)
    4. Paste it into the form within 5 minutes. The code works once.
-5. If your account is associated with multiple school districts (tenants), you will be presented with a dropdown list to choose which district to track.
-6. Click submit to complete setup. Your students, sensors, and bus trackers will be automatically discovered.
+6. If your account is associated with multiple school districts (tenants), you will be presented with a dropdown list to choose which district to track.
+7. Click submit to complete setup. Your students, sensors, and bus trackers will be automatically discovered.
 
 ### Upgrading from 0.2.x
 

@@ -3,7 +3,6 @@ import hashlib
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-import jwt
 import aiohttp
 from unittest.mock import AsyncMock, MagicMock
 from custom_components.myride.api import (
@@ -17,38 +16,12 @@ from custom_components.myride.api import (
     parse_callback,
 )
 
-# Helper to generate mock token
-def make_mock_token(groups):
-    payload = {
-        "cognito:groups": groups,
-        "exp": 1999999999, # Far future
-        "username": "test_user"
-    }
-    return jwt.encode(payload, "secret-long-enough-for-jwt-recommendations-32bytes", algorithm="HS256")
+from tests.fakes import FakeResponse as MockResponse, fake_session, make_id_token as make_mock_token
 
-class MockResponse:
-    def __init__(self, status, json_data=None, text_data=""):
-        self.status = status
-        self._json_data = json_data or {}
-        self._text_data = text_data
-
-    async def json(self, *args, **kwargs):
-        return self._json_data
-
-    async def text(self):
-        return self._text_data
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        pass
 
 def make_session(response):
-    mock_session = MagicMock(spec=aiohttp.ClientSession)
-    mock_session.closed = False
-    mock_session.post.return_value = response
-    return mock_session
+    return fake_session(post_response=response)
+
 
 @pytest.mark.asyncio
 async def test_exchange_code_success():
@@ -130,14 +103,32 @@ async def test_token_server_error():
     with pytest.raises(MyRideAPIError):
         await api.async_refresh()
 
-def test_build_authorize_url_and_pkce():
+GENERIC_CLIENT = "3c5382gsq7g13djnejo98p2d98"
+GENERIC_REDIRECT = "https://myridek12.tylerapp.com/authentication/login-callback"
+FCPS_CLIENT = "4kglamo8q0625b9ppl1bi30os6"
+FCPS_REDIRECT = "https://fcps.myridek12.tylerapp.com/authentication/login-callback"
+
+# (stored site, expected client ID, expected redirect URI). Unset and unknown sites mean generic.
+SITE_CASES = [
+    (None, GENERIC_CLIENT, GENERIC_REDIRECT),
+    ("generic", GENERIC_CLIENT, GENERIC_REDIRECT),
+    ("fcps", FCPS_CLIENT, FCPS_REDIRECT),
+    ("nonsense", GENERIC_CLIENT, GENERIC_REDIRECT),
+]
+
+@pytest.mark.parametrize("site, client_id, redirect_uri", SITE_CASES)
+def test_build_authorize_url_and_pkce(site, client_id, redirect_uri):
     verifier, challenge = generate_pkce()
     expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     assert challenge == expected
 
-    query = parse_qs(urlparse(build_authorize_url("mock-state", challenge)).query)
-    assert query["client_id"] == ["3c5382gsq7g13djnejo98p2d98"]
-    assert query["redirect_uri"] == [REDIRECT_URI]
+    url = build_authorize_url("mock-state", challenge, site)
+    # Every site signs in on the same hosted-UI login domain.
+    assert url.startswith("https://login.myridek12.tylerapp.com/oauth2/authorize?")
+    query = parse_qs(urlparse(url).query)
+    assert query["client_id"] == [client_id]
+    assert query["redirect_uri"] == [redirect_uri]
+    assert query["scope"] == ["openid email phone profile aws.cognito.signin.user.admin"]
     assert query["response_type"] == ["code"]
     assert query["state"] == ["mock-state"]
     assert query["code_challenge"] == [challenge]
@@ -150,6 +141,41 @@ def test_parse_callback():
     assert parse_callback("mock-code") == ("mock-code", None)
     assert parse_callback("https://myridek12.tylerapp.com/get-started") == (None, None)
     assert parse_callback("") == (None, None)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site, client_id, redirect_uri", SITE_CASES)
+async def test_exchange_code_per_site(site, client_id, redirect_uri):
+    """The code is exchanged at the shared token endpoint with the site's client and redirect URI."""
+    mock_token = make_mock_token(["district-12345"])
+    mock_session = make_session(MockResponse(
+        status=200,
+        json_data={"access_token": "mock-access-token", "id_token": mock_token, "refresh_token": "mock-refresh-token"}
+    ))
+
+    api = MyRideAPI(session=mock_session, site=site)
+    await api.async_exchange_code("mock-code", "mock-verifier")
+
+    assert mock_session.post.call_args.args[0] == "https://login.myridek12.tylerapp.com/oauth2/token"
+    form = mock_session.post.call_args.kwargs["data"]
+    assert form["client_id"] == client_id
+    assert form["redirect_uri"] == redirect_uri
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site, client_id, redirect_uri", SITE_CASES)
+async def test_refresh_per_site(site, client_id, redirect_uri):
+    """A refresh goes to the shared token endpoint with the client of the site that issued the token."""
+    mock_token = make_mock_token(["district-12345"])
+    mock_session = make_session(MockResponse(
+        status=200,
+        json_data={"access_token": "new-access-token", "id_token": mock_token, "expires_in": 3600}
+    ))
+
+    api = MyRideAPI(session=mock_session, refresh_token="stored-refresh-token", site=site)
+    await api.async_refresh()
+
+    assert mock_session.post.call_args.args[0] == "https://login.myridek12.tylerapp.com/oauth2/token"
+    form = mock_session.post.call_args.kwargs["data"]
+    assert form["client_id"] == client_id
 
 @pytest.mark.asyncio
 async def test_get_students():
@@ -192,7 +218,10 @@ async def test_get_students():
     
     api = MyRideAPI(session=mock_session, access_token="mock-token", id_token=mock_token, district_id="district-12345")
     students = await api.async_get_students()
-    
+
+    # Pin the REST host: the API lives on myridek12.tylerapi.com, not the website's tylerapp.com.
+    assert mock_session.get.call_args.args[0] == "https://myridek12.tylerapi.com/api/student"
+
     assert len(students) == 1
     student = students[0]
     assert student["StudentId"] == 111

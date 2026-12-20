@@ -18,6 +18,7 @@ from .const import (
     DOMAIN,
     CONF_DISTRICT_ID,
     CONF_REFRESH_TOKEN,
+    CONF_SIGNIN_SITE,
     DEFAULT_POLL_INTERVAL_ACTIVE,
     DEFAULT_POLL_INTERVAL_PASSIVE,
     STOP_ARRIVAL_RADIUS_METERS,
@@ -118,7 +119,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryAuthFailed("My Ride K-12 now requires signing in through its website; please re-authenticate.")
 
     session = async_get_clientsession(hass)
-    api = MyRideAPI(session=session, refresh_token=refresh_token, district_id=district_id)
+    # Entries made before the sign-in site choice have no site stored: that means generic.
+    api = MyRideAPI(
+        session=session,
+        refresh_token=refresh_token,
+        district_id=district_id,
+        site=entry.data.get(CONF_SIGNIN_SITE),
+    )
 
     # Get an access token on startup
     try:

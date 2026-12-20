@@ -132,6 +132,44 @@ async def test_setup_entry_refresh_errors(error, expected):
         assert mock_api_class.call_args.kwargs["refresh_token"] == "stored-refresh-token"
         assert mock_api_class.call_args.kwargs["district_id"] == "district-1"
 
+class _RejectedTokenResponse:
+    """Token endpoint response rejecting the refresh token."""
+    status = 400
+
+    async def json(self, *args, **kwargs):
+        return {"error": "invalid_grant"}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored_site, expected_client_id",
+    [
+        ({"signin_site": "fcps"}, "4kglamo8q0625b9ppl1bi30os6"),
+        ({"signin_site": "generic"}, "3c5382gsq7g13djnejo98p2d98"),
+        ({}, "3c5382gsq7g13djnejo98p2d98"),  # entries made before the site choice
+    ],
+)
+async def test_setup_entry_refreshes_with_stored_site(stored_site, expected_client_id):
+    """Setup refreshes the token against the app client of the entry's sign-in site."""
+    entry = MagicMock()
+    entry.data = {"district_id": "district-1", "refresh_token": "stored-refresh-token", **stored_site}
+    session = MagicMock()
+    session.closed = False
+    session.post.return_value = _RejectedTokenResponse()
+
+    with patch("custom_components.myride.async_get_clientsession", return_value=session):
+        with pytest.raises(ConfigEntryAuthFailed):
+            await async_setup_entry(MagicMock(), entry)
+
+    form = session.post.call_args.kwargs["data"]
+    assert form["grant_type"] == "refresh_token"
+    assert form["client_id"] == expected_client_id
+
 @pytest.mark.asyncio
 async def test_coordinator_handle_new_location_proximity_and_event():
     """Test _handle_new_location marks stop completed on arrival within 150m and fires telemetry event."""
