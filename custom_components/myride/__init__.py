@@ -40,7 +40,10 @@ PLATFORMS = [Platform.SENSOR, Platform.DEVICE_TRACKER]
 
 
 def _async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, students: list) -> None:
-    """Migrate entity IDs to clean _am / _pm suffixes, eliminating _2 collisions."""
+    """Migrate entity IDs to clean _am / _pm suffixes, eliminating _2 collisions.
+
+    Entity IDs contain student names, so logs name entities by unique ID (student/run numbers).
+    """
     try:
         from homeassistant.helpers import entity_registry as er
 
@@ -86,28 +89,25 @@ def _async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, students:
                             pass
                     else:
                         _LOGGER.debug(
-                            "Target entity ID %s already in use; skipping migration for %s",
-                            target_id,
-                            reg_entry.entity_id,
+                            "Target entity ID already in use; skipping migration for %s",
+                            reg_entry.unique_id,
                         )
                         continue
 
-                _LOGGER.info(
-                    "Migrating entity ID from %s to %s",
-                    reg_entry.entity_id,
-                    target_id,
+                _LOGGER.debug(
+                    "Migrating entity ID for %s",
+                    reg_entry.unique_id,
                 )
                 try:
                     registry.async_update_entity(reg_entry.entity_id, new_entity_id=target_id)
                 except Exception as err:
                     _LOGGER.warning(
-                        "Could not migrate entity ID %s to %s: %s",
-                        reg_entry.entity_id,
-                        target_id,
-                        err,
+                        "Could not migrate entity ID for %s: %s",
+                        reg_entry.unique_id,
+                        type(err).__name__,
                     )
     except Exception as err:
-        _LOGGER.debug("Entity ID migration skipped: %s", err)
+        _LOGGER.debug("Entity ID migration skipped: %s", type(err).__name__)
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up My Ride K-12 from a config entry."""
