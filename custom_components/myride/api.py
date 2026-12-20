@@ -251,7 +251,9 @@ class MyRideAPI:
             async with session.get(url, headers=headers) as resp:
                 if resp.status != 200:
                     msg = await resp.text()
-                    _LOGGER.error("Failed to fetch buses. Status: %s", resp.status)
+                    # Debug, not error: /api/bus often answers 500 when no run is active, and the
+                    # coordinator handles the failure (live positions come over the WebSocket).
+                    _LOGGER.debug("Failed to fetch buses. Status: %s", resp.status)
                     raise MyRideAPIError(f"API Error fetching buses: {msg}")
                 
                 return await resp.json(content_type=None)

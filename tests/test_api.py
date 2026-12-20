@@ -267,3 +267,17 @@ async def test_get_buses():
     assert bus["Heading"] == 180
     assert bus["Speed"] == 25
     mock_session.get.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_get_buses_server_error_raises_without_logging_an_error(caplog):
+    """/api/bus often answers 500 off-run; the caller handles it, so it mustn't count as an HA error."""
+    session = fake_session(get_response=MockResponse(status=500, text_data="Internal Server Error"))
+    api = MyRideAPI(session=session, access_token="mock-token", district_id="district-12345")
+
+    with caplog.at_level("DEBUG", logger="custom_components.myride.api"):
+        with pytest.raises(MyRideAPIError, match="Internal Server Error"):
+            await api.async_get_buses()
+
+    assert [r.levelname for r in caplog.records if r.levelname in ("ERROR", "WARNING")] == []
+    assert "Failed to fetch buses. Status: 500" in [r.getMessage() for r in caplog.records]
