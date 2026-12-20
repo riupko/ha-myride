@@ -263,6 +263,69 @@ async def test_live_updates_backoff_resets_after_a_bus_event():
 
     assert [c.args[0] for c in sleep.call_args_list] == [1, 2, 1]
 
+DAY_1 = datetime(2026, 8, 24, 15, 0, 0, tzinfo=dt_util.UTC)
+DAY_2 = datetime(2026, 8, 25, 6, 30, 0, tzinfo=dt_util.UTC)
+
+def _eta(run_id=999, stop_id=888, eta="2026-08-24T15:20:00+00:00"):
+    return {"runId": run_id, "stopId": stop_id, "eta": eta, "plannedTime": eta}
+
+def test_first_bus_event_after_start_keeps_polled_buses_and_etas():
+    """Starting up isn't a new day: buses from the first poll and ETAs that came first are kept."""
+    with patch.object(dt_util, "now", return_value=DAY_1):
+        coordinator = MyRideDataUpdateCoordinator(MagicMock(), MagicMock(), MagicMock())
+        coordinator.buses["POLLED-BUS"] = {"assetUniqueId": "POLLED-BUS"}  # as the first REST poll stores it
+        coordinator._handle_new_eta(_eta())
+        coordinator._handle_new_location({"assetUniqueId": "LIVE-BUS", "latitude": 1.0, "longitude": 2.0})
+
+    assert sorted(coordinator.buses) == ["LIVE-BUS", "POLLED-BUS"]
+    assert list(coordinator.live_etas) == ["999_888"]
+
+def test_new_day_drops_yesterdays_buses_and_etas_at_first_location():
+    """The first bus position of a new day drops the previous day's buses and ETAs."""
+    with patch.object(dt_util, "now", return_value=DAY_1):
+        coordinator = MyRideDataUpdateCoordinator(MagicMock(), MagicMock(), MagicMock())
+        coordinator._handle_new_location({"assetUniqueId": "YESTERDAYS-BUS", "latitude": 1.0, "longitude": 2.0})
+        coordinator._handle_new_eta(_eta())
+
+    with patch.object(dt_util, "now", return_value=DAY_2):
+        coordinator._handle_new_location({"assetUniqueId": "TODAYS-BUS", "latitude": 1.0, "longitude": 2.0})
+
+    assert list(coordinator.buses) == ["TODAYS-BUS"]
+    assert coordinator.live_etas == {}
+
+def test_new_day_drops_yesterdays_etas_at_first_eta():
+    """An ETA arriving first on a new day also drops the previous day's ETAs."""
+    with patch.object(dt_util, "now", return_value=DAY_1):
+        coordinator = MyRideDataUpdateCoordinator(MagicMock(), MagicMock(), MagicMock())
+        coordinator._handle_new_eta(_eta(stop_id=111))
+
+    with patch.object(dt_util, "now", return_value=DAY_2):
+        coordinator._handle_new_eta(_eta(stop_id=222, eta="2026-08-25T06:50:00+00:00"))
+
+    assert list(coordinator.live_etas) == ["999_222"]
+
+@pytest.mark.asyncio
+async def test_new_day_poll_does_not_reapply_yesterdays_etas():
+    """The first poll of a new day shows the planned schedule, not the previous day's live ETAs."""
+    def students():
+        return [{"StudentId": 1, "RunInfo": [{"RunId": 999, "Days": "MTWRF", "RunningDays": [],
+                 "StopsInfo": [{"StopId": 888, "StopTime": "2026-08-24T15:20:00Z"}]}]}]
+    api = MagicMock()
+    api.async_get_students = AsyncMock(side_effect=lambda: students())
+    api.async_get_buses = AsyncMock(return_value=[])
+
+    with patch.object(dt_util, "now", return_value=DAY_1):
+        coordinator = MyRideDataUpdateCoordinator(MagicMock(), api, MagicMock())
+        coordinator._handle_new_eta(_eta())
+
+    with patch.object(dt_util, "now", return_value=DAY_2):
+        data = await coordinator._async_update_data()
+
+    stop = data["students"][0]["RunInfo"][0]["StopsInfo"][0]
+    assert "etaMinutes" not in stop
+    assert "stopTime" not in stop  # the live-ETA overlay key
+
+
 @pytest.mark.asyncio
 async def test_coordinator_handle_new_location_proximity_and_event():
     """Test _handle_new_location marks stop completed on arrival within 150m and fires telemetry event."""

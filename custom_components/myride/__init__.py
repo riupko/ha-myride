@@ -179,7 +179,8 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self.completed_stops: Dict[int, set] = {}
         self.live_etas: Dict[str, Dict[str, Any]] = {}
         self._last_stop_distance: Dict[str, float] = {}
-        self._last_date: Optional[str] = None
+        # Day the per-day state belongs to; starting up is not a new day.
+        self._last_date: str = dt_util.now().date().isoformat()
         self.signalr_connected = False
         self._signalr_task: Optional[asyncio.Task] = None
 
@@ -319,6 +320,20 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 break
             backoff = min(60, backoff * 2)
 
+    def _roll_over_day(self) -> None:
+        """On the first update of a new day, drop the previous day's state.
+
+        Includes the live ETAs and buses the hub sent, so they can't grow without bound or be shown
+        again the next day.
+        """
+        today_str = dt_util.now().date().isoformat()
+        if self._last_date != today_str:
+            self.completed_stops.clear()
+            self._last_stop_distance.clear()
+            self.live_etas.clear()
+            self.buses.clear()
+            self._last_date = today_str
+
     def _handle_new_location(self, bus_status: Dict[str, Any]) -> None:
         """Handle real-time bus location update."""
         asset_unique_id = get_field(bus_status, "assetUniqueId")
@@ -326,17 +341,11 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             return
             
         _LOGGER.debug("Received live bus location for %s", asset_unique_id)
+
+        self._roll_over_day()
         self.buses[asset_unique_id] = bus_status
         if self.data is not None:
             self.data["buses"] = list(self.buses.values())
-
-        # Date rollover check: reset completed stops if day changed
-        now = dt_util.now()
-        today_str = now.date().isoformat()
-        if self._last_date != today_str:
-            self.completed_stops.clear()
-            self._last_stop_distance.clear()
-            self._last_date = today_str
 
         # Proximity stop progression:
         # Check active runs for this vehicle and detect stop arrival
@@ -409,6 +418,7 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             return
             
         _LOGGER.debug("Received live ETA for run %s stop %s", run_id, stop_id)
+        self._roll_over_day()
         
         # Calculate new eta_minutes
         try:
@@ -458,6 +468,7 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
     async def _async_update_data(self) -> Dict[str, Any]:
 
         """Fetch latest student and bus data dynamically."""
+        self._roll_over_day()
         now = dt_util.now()
         
         try:
