@@ -85,4 +85,4 @@ To keep local development and CI ultra-fast and lightweight without installing t
 ## 4. Remotes & CI/CD
 * **Forgejo Primary Remote**: `origin` (`git@git.52203.net:jrittenh/ha-myride`)
 * **GitHub Mirror Remote**: `github` (`git@github.com:jrittenh/ha-myride`)
-* **CI Engine**: Forgejo Actions running on `catthehacker-ubuntu-latest` defined in `.forgejo/workflows/ci.yml`. Runs `uv run pytest` on pushes and PRs targeting `main`.
+* **CI Engines**: Forgejo Actions running on `catthehacker-ubuntu-latest` defined in `.forgejo/workflows/ci.yml`, and GitHub Actions (for GitHub-hosted copies and forks) defined in `.github/workflows/ci.yml`, with third-party actions pinned to commit SHAs. Both run `uv run pytest` on pushes and PRs targeting `main`.
