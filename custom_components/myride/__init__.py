@@ -5,6 +5,7 @@ import aiohttp
 import json
 from datetime import timedelta, datetime
 from typing import Dict, Any, List, Optional
+from urllib.parse import quote
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -222,7 +223,10 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             try:
                 # 1. Negotiate connection
                 session = await self.api._get_session()
-                negotiate_url = f"https://myridek12.tylerapi.com/livevehiclehub/negotiate?x-tenant-id={self.api.district_id}"
+                # The tenant comes from an unverified token claim and the connection token from the
+                # server: escape both so neither can add query parameters.
+                tenant = quote(str(self.api.district_id), safe="")
+                negotiate_url = f"https://myridek12.tylerapi.com/livevehiclehub/negotiate?x-tenant-id={tenant}"
                 headers = self.api._get_headers()
                 
                 async with session.post(negotiate_url, headers=headers) as resp:
@@ -245,7 +249,10 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
 
                 
                 # 2. Establish WebSocket connection
-                ws_url = f"wss://myridek12.tylerapi.com/livevehiclehub?x-tenant-id={self.api.district_id}&id={connection_token}"
+                ws_url = (
+                    f"wss://myridek12.tylerapi.com/livevehiclehub?x-tenant-id={tenant}"
+                    f"&id={quote(str(connection_token), safe='')}"
+                )
                 _LOGGER.info("Connecting to My Ride K-12 live tracking WebSocket")
                 
                 async with session.ws_connect(ws_url, headers=headers, heartbeat=15) as ws:

@@ -1,3 +1,4 @@
+import asyncio
 import pytest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -162,6 +163,9 @@ def _live_api(session, district_id="district-1"):
     """A real MyRideAPI talking to a faked aiohttp session."""
     return MyRideAPI(session=session, access_token="access", refresh_token="refresh", district_id=district_id)
 
+def _negotiate_ok(token="tok"):
+    return FakeResponse(status=200, json_data={"connectionToken": token})
+
 @pytest.mark.asyncio
 async def test_live_updates_start_reauth_when_refresh_token_is_rejected():
     """A revoked refresh token stops the live-update loop and asks the user to sign in again,
@@ -180,6 +184,22 @@ async def test_live_updates_start_reauth_when_refresh_token_is_rejected():
 
     assert session.post.call_args.kwargs["data"]["grant_type"] == "refresh_token"
     entry.async_start_reauth.assert_called_once_with(hass)
+
+@pytest.mark.asyncio
+async def test_live_update_urls_escape_tenant_and_connection_token():
+    """Values from the (unverified) ID token and the server can't add query parameters to the URLs."""
+    session = fake_session(post_response=_negotiate_ok("tok&evil=1"))
+    session.ws_connect.side_effect = asyncio.CancelledError
+    coordinator = MyRideDataUpdateCoordinator(MagicMock(), _live_api(session, "district 1&x=y"), MagicMock())
+
+    await coordinator._async_run_signalr()
+
+    assert session.post.call_args.args[0] == (
+        "https://myridek12.tylerapi.com/livevehiclehub/negotiate?x-tenant-id=district%201%26x%3Dy"
+    )
+    assert session.ws_connect.call_args.args[0] == (
+        "wss://myridek12.tylerapi.com/livevehiclehub?x-tenant-id=district%201%26x%3Dy&id=tok%26evil%3D1"
+    )
 
 @pytest.mark.asyncio
 async def test_coordinator_handle_new_location_proximity_and_event():
