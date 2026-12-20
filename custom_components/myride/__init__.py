@@ -257,7 +257,6 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 
                 async with session.ws_connect(ws_url, headers=headers, heartbeat=15) as ws:
                     _LOGGER.info("WebSocket connected, sending handshake")
-                    backoff = 1  # Reset reconnect backoff on successful connection
                     self.signalr_connected = True
                     
                     # Send handshake
@@ -282,6 +281,10 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                                     # Respond with a ping to keep connection alive
                                     await ws.send_str('{"type":6}\x1e')
                                 elif msg_type == 1:  # Invocation (Event)
+                                    # Reset the reconnect backoff only once the hub delivers an event,
+                                    # so a hub that keeps dropping (even after the handshake reply)
+                                    # isn't retried every second.
+                                    backoff = 1
                                     target = data.get("target")
                                     args = data.get("arguments", [])
                                     if target == "NewLocation" and args:

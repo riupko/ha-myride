@@ -1,4 +1,7 @@
 import asyncio
+from types import SimpleNamespace
+
+import aiohttp
 import pytest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -163,6 +166,30 @@ def _live_api(session, district_id="district-1"):
     """A real MyRideAPI talking to a faked aiohttp session."""
     return MyRideAPI(session=session, access_token="access", refresh_token="refresh", district_id=district_id)
 
+def _text(data):
+    return SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=data)
+
+class _FakeHubSocket:
+    """A hub socket that sends the given frames, then closes."""
+
+    def __init__(self, frames=()):
+        self.send_str = AsyncMock()
+        self._frames = list(frames)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._frames:
+            raise StopAsyncIteration
+        return self._frames.pop(0)
+
 def _negotiate_ok(token="tok"):
     return FakeResponse(status=200, json_data={"connectionToken": token})
 
@@ -200,6 +227,41 @@ async def test_live_update_urls_escape_tenant_and_connection_token():
     assert session.ws_connect.call_args.args[0] == (
         "wss://myridek12.tylerapi.com/livevehiclehub?x-tenant-id=district%201%26x%3Dy&id=tok%26evil%3D1"
     )
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frames",
+    [
+        [],  # accepts and drops at once
+        [_text("{}\x1e"), _text('{"type":6}\x1e')],  # acknowledges the handshake, pings, then drops
+    ],
+)
+async def test_live_updates_back_off_when_hub_drops_without_events(frames):
+    """A hub that keeps dropping before sending any bus event is retried with growing delays."""
+    session = fake_session(post_response=_negotiate_ok())
+    session.ws_connect.side_effect = lambda *args, **kwargs: _FakeHubSocket(frames)
+    coordinator = MyRideDataUpdateCoordinator(MagicMock(), _live_api(session), MagicMock())
+    sleep = AsyncMock(side_effect=[None, None, asyncio.CancelledError])
+
+    with patch("custom_components.myride.asyncio.sleep", sleep):
+        await coordinator._async_run_signalr()
+
+    assert [c.args[0] for c in sleep.call_args_list] == [1, 2, 4]
+
+@pytest.mark.asyncio
+async def test_live_updates_backoff_resets_after_a_bus_event():
+    """Once the hub delivers a bus event, the next drop is retried after the shortest delay again."""
+    event = _text('{"type":1,"target":"NewLocation","arguments":[{"assetUniqueId":"BUS-1"}]}\x1e')
+    sockets = [_FakeHubSocket(), _FakeHubSocket(), _FakeHubSocket([event])]
+    session = fake_session(post_response=_negotiate_ok())
+    session.ws_connect.side_effect = lambda *args, **kwargs: sockets.pop(0)
+    coordinator = MyRideDataUpdateCoordinator(MagicMock(), _live_api(session), MagicMock())
+    sleep = AsyncMock(side_effect=[None, None, asyncio.CancelledError])
+
+    with patch("custom_components.myride.asyncio.sleep", sleep):
+        await coordinator._async_run_signalr()
+
+    assert [c.args[0] for c in sleep.call_args_list] == [1, 2, 1]
 
 @pytest.mark.asyncio
 async def test_coordinator_handle_new_location_proximity_and_event():
