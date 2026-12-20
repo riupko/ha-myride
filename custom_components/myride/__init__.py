@@ -135,7 +135,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except MyRideAPIError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
-    coordinator = MyRideDataUpdateCoordinator(hass, api)
+    coordinator = MyRideDataUpdateCoordinator(hass, api, entry)
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
@@ -163,7 +163,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
     """Coordinator to manage My Ride K-12 data updates."""
 
-    def __init__(self, hass: HomeAssistant, api: MyRideAPI) -> None:
+    def __init__(self, hass: HomeAssistant, api: MyRideAPI, entry: Optional[ConfigEntry] = None) -> None:
         """Initialize coordinator."""
         super().__init__(
             hass,
@@ -172,6 +172,7 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             update_interval=timedelta(seconds=DEFAULT_POLL_INTERVAL_PASSIVE),
         )
         self.api = api
+        self._entry = entry
         self.last_bus_fetch: datetime = dt_util.now() - timedelta(days=1)
         self.buses: Dict[str, Dict[str, Any]] = {}
         self.completed_stops: Dict[int, set] = {}
@@ -288,6 +289,13 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             except asyncio.CancelledError:
                 _LOGGER.info("SignalR background task cancelled")
                 self.signalr_connected = False
+                break
+            except MyRideAuthError as err:
+                # The refresh token was rejected: retrying can't help, so ask the user to sign in again.
+                _LOGGER.warning("My Ride K-12 sign-in was rejected; stopping live updates: %s", err)
+                self.signalr_connected = False
+                if self._entry is not None:
+                    self._entry.async_start_reauth(self.hass)
                 break
             except Exception as err:
                 _LOGGER.error("Error in SignalR connection: %s", err)

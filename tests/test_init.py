@@ -2,10 +2,10 @@ import pytest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, AsyncMock, patch
 from custom_components.myride import MyRideDataUpdateCoordinator, async_setup_entry
-from custom_components.myride.api import MyRideAPIError, MyRideAuthError
+from custom_components.myride.api import MyRideAPI, MyRideAPIError, MyRideAuthError
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 import homeassistant.util.dt as dt_util
-from tests.fakes import FakeResponse
+from tests.fakes import FakeResponse, fake_session
 
 @pytest.mark.asyncio
 async def test_coordinator_passive_polling():
@@ -157,6 +157,29 @@ async def test_setup_entry_refreshes_with_stored_site(stored_site, expected_clie
     form = session.post.call_args.kwargs["data"]
     assert form["grant_type"] == "refresh_token"
     assert form["client_id"] == expected_client_id
+
+def _live_api(session, district_id="district-1"):
+    """A real MyRideAPI talking to a faked aiohttp session."""
+    return MyRideAPI(session=session, access_token="access", refresh_token="refresh", district_id=district_id)
+
+@pytest.mark.asyncio
+async def test_live_updates_start_reauth_when_refresh_token_is_rejected():
+    """A revoked refresh token stops the live-update loop and asks the user to sign in again,
+    instead of retrying it forever."""
+    hass = MagicMock()
+    entry = MagicMock()
+    session = fake_session()
+    session.post.side_effect = [
+        FakeResponse(status=401),  # negotiate: access token expired
+        FakeResponse(status=400, json_data={"error": "invalid_grant"}),  # refresh token rejected
+    ]
+    coordinator = MyRideDataUpdateCoordinator(hass, _live_api(session), entry)
+
+    with patch("custom_components.myride.asyncio.sleep", AsyncMock(side_effect=AssertionError("retried"))):
+        await coordinator._async_run_signalr()
+
+    assert session.post.call_args.kwargs["data"]["grant_type"] == "refresh_token"
+    entry.async_start_reauth.assert_called_once_with(hass)
 
 @pytest.mark.asyncio
 async def test_coordinator_handle_new_location_proximity_and_event():
