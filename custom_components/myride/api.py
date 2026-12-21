@@ -2,9 +2,10 @@ import base64
 import hashlib
 import logging
 import secrets
+import time
 import jwt
 import aiohttp
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Callable, List, Dict, Any, Optional, Tuple
 from urllib.parse import urlencode, urlparse, parse_qs, quote
 
 _LOGGER = logging.getLogger(__name__)
@@ -20,6 +21,8 @@ TOKEN_URL = f"{AUTH_BASE_URL}/oauth2/token"
 # The only redirect URI registered for the client is the website's own callback page.
 REDIRECT_URI = "https://myridek12.tylerapp.com/authentication/login-callback"
 SCOPES = "openid email phone profile aws.cognito.signin.user.admin"
+# Renew the access token this many seconds before it expires (Cognito issues it for an hour).
+TOKEN_RENEW_MARGIN = 300
 
 # Some districts sign in at their own My Ride address with their own Cognito app client on the
 # same hosted-UI login domain, pool, token endpoint and scopes; the FCPS client federates to the
@@ -110,7 +113,8 @@ class MyRideAPI:
         id_token: Optional[str] = None,
         refresh_token: Optional[str] = None,
         district_id: Optional[str] = None,
-        site: Optional[str] = None
+        site: Optional[str] = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._session = session
         self.access_token = access_token
@@ -118,6 +122,17 @@ class MyRideAPI:
         self.refresh_token = refresh_token
         self.district_id = district_id
         self._site_config = get_site(site)
+        self._clock = clock
+        # When the access token expires (clock seconds); None if its lifetime is unknown.
+        self._access_expires_at: Optional[float] = None
+
+    async def _async_ensure_fresh_token(self) -> None:
+        """Renew the access token shortly before it expires, so requests don't hit a 401."""
+        if self._access_expires_at is None or not self.refresh_token:
+            return
+        if self._clock() >= self._access_expires_at - TOKEN_RENEW_MARGIN:
+            _LOGGER.debug("Access token about to expire; renewing it")
+            await self.async_refresh()
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create ClientSession."""
@@ -169,6 +184,10 @@ class MyRideAPI:
                     raise MyRideAPIError(f"Token request failed: {error}")
 
                 self.access_token = resp_json.get("access_token")
+                expires_in = resp_json.get("expires_in")
+                self._access_expires_at = (
+                    self._clock() + float(expires_in) if isinstance(expires_in, (int, float)) else None
+                )
                 self.id_token = resp_json.get("id_token")
                 # A refresh grant doesn't return a new refresh token unless rotation is on.
                 self.refresh_token = resp_json.get("refresh_token") or self.refresh_token
@@ -203,7 +222,8 @@ class MyRideAPI:
         """Fetch linked students and their schedules."""
         if not self.access_token or not self.district_id:
             raise MyRideAPIError("Missing active session or selected district ID")
-            
+
+        await self._async_ensure_fresh_token()
         session = await self._get_session()
         headers = self._get_headers()
         url = f"{API_BASE_URL}/api/student"
@@ -214,7 +234,10 @@ class MyRideAPI:
             async with session.get(url, headers=headers) as resp:
                 if resp.status != 200:
                     msg = await resp.text()
-                    _LOGGER.error("Failed to fetch students. Status: %s", resp.status)
+                    # A 401 means the access token expired early (e.g. revoked): the coordinator renews
+                    # it and retries, so it's not an error. Anything else is.
+                    level = logging.DEBUG if resp.status == 401 else logging.ERROR
+                    _LOGGER.log(level, "Failed to fetch students. Status: %s", resp.status)
                     raise MyRideAPIError(f"API Error fetching students: {msg}")
                 
                 data = await resp.json(content_type=None)
@@ -240,7 +263,8 @@ class MyRideAPI:
         """Fetch bus coordinates and statuses for the selected district."""
         if not self.access_token or not self.district_id:
             raise MyRideAPIError("Missing active session or selected district ID")
-            
+
+        await self._async_ensure_fresh_token()
         session = await self._get_session()
         headers = self._get_headers()
         url = f"{API_BASE_URL}/api/bus"

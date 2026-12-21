@@ -281,3 +281,83 @@ async def test_get_buses_server_error_raises_without_logging_an_error(caplog):
 
     assert [r.levelname for r in caplog.records if r.levelname in ("ERROR", "WARNING")] == []
     assert "Failed to fetch buses. Status: 500" in [r.getMessage() for r in caplog.records]
+
+class _Clock:
+    """A settable monotonic clock (seconds)."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def _token_response(access_token, expires_in=3600):
+    return MockResponse(
+        status=200,
+        json_data={
+            "access_token": access_token,
+            "id_token": make_mock_token(["district-12345"]),
+            "expires_in": expires_in,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_access_token_renewed_before_it_expires():
+    """Requests renew the access token 5 minutes before its lifetime ends, instead of hitting a 401."""
+    clock = _Clock()
+    session = fake_session(get_response=MockResponse(status=200, json_data=[]))
+    session.post.side_effect = [_token_response("token-1"), _token_response("token-2")]
+    api = MyRideAPI(session=session, refresh_token="refresh", district_id="district-12345", clock=clock)
+    await api.async_refresh()
+
+    clock.now += 3600 - 301  # 5 min 1 s left: still used as is
+    await api.async_get_students()
+    assert session.post.call_count == 1
+    assert session.get.call_args.kwargs["headers"]["Authorization"] == "Bearer token-1"
+
+    clock.now += 2  # 4 min 59 s left: renewed first
+    await api.async_get_buses()
+    assert session.post.call_count == 2
+    assert session.post.call_args.kwargs["data"]["grant_type"] == "refresh_token"
+    assert session.get.call_args.kwargs["headers"]["Authorization"] == "Bearer token-2"
+
+
+@pytest.mark.asyncio
+async def test_access_token_without_known_lifetime_is_not_renewed_early():
+    """A token whose lifetime wasn't given is used until the API rejects it."""
+    session = fake_session(get_response=MockResponse(status=200, json_data=[]))
+    api = MyRideAPI(session=session, access_token="mock-token", refresh_token="refresh", district_id="district-12345")
+
+    await api.async_get_students()
+
+    session.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_students_unauthorized_raises_without_logging_an_error(caplog):
+    """A 401 means the access token expired; the coordinator renews it and retries, so it isn't an HA error."""
+    session = fake_session(get_response=MockResponse(status=401, text_data="Unauthorized"))
+    api = MyRideAPI(session=session, access_token="mock-token", district_id="district-12345")
+
+    with caplog.at_level("DEBUG", logger="custom_components.myride.api"):
+        with pytest.raises(MyRideAPIError, match="Unauthorized"):
+            await api.async_get_students()
+
+    assert [r.levelname for r in caplog.records if r.levelname in ("ERROR", "WARNING")] == []
+    assert "Failed to fetch students. Status: 401" in [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.asyncio
+async def test_get_students_server_error_still_logged_as_error(caplog):
+    """Other failures still show in HA's log."""
+    session = fake_session(get_response=MockResponse(status=500, text_data="Internal Server Error"))
+    api = MyRideAPI(session=session, access_token="mock-token", district_id="district-12345")
+
+    with pytest.raises(MyRideAPIError):
+        await api.async_get_students()
+
+    assert [(r.levelname, r.getMessage()) for r in caplog.records if r.levelname == "ERROR"] == [
+        ("ERROR", "Failed to fetch students. Status: 500")
+    ]
