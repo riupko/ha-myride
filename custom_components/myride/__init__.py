@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 import homeassistant.util.dt as dt_util
@@ -37,6 +38,9 @@ from .api import MyRideAPI, MyRideAuthError, MyRideAPIError
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR, Platform.DEVICE_TRACKER]
+
+# Raise the "sign-in expires soon" repair this long before the sign-in expires.
+SIGNIN_WARNING = timedelta(hours=12)
 
 
 def _async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, students: list) -> None:
@@ -358,6 +362,33 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 break
             backoff = min(60, backoff * 2)
 
+    @property
+    def _signin_issue_id(self) -> str:
+        return f"signin_expiring_{self._entry.entry_id}"
+
+    def _async_check_signin_expiry(self) -> None:
+        """Warn shortly before the sign-in expires, so the user can sign in again before tracking stops.
+
+        My Ride limits how long a sign-in lasts (5 days for FCPS) and refreshing doesn't extend it.
+        """
+        if self._entry is None:
+            return
+        expires_at = self.api.signin_expires_at
+        if expires_at is None or dt_util.now() < expires_at - SIGNIN_WARNING:
+            ir.async_delete_issue(self.hass, DOMAIN, self._signin_issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._signin_issue_id,
+            is_fixable=True,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="signin_expiring",
+            translation_placeholders={"expires": dt_util.as_local(expires_at).strftime("%A %H:%M")},
+            data={"entry_id": self._entry.entry_id},
+        )
+
     def _async_save_refresh_token(self) -> None:
         """Save the refresh token to the entry if My Ride rotated it.
 
@@ -534,12 +565,16 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 students = await self.api.async_get_students()
 
         except MyRideAuthError as err:
-            # The refresh token was rejected: Home Assistant starts the reauth flow.
+            # The refresh token was rejected: Home Assistant starts the reauth flow, whose repair
+            # replaces the "expires soon" one.
+            if self._entry is not None:
+                ir.async_delete_issue(self.hass, DOMAIN, self._signin_issue_id)
             raise ConfigEntryAuthFailed(str(err)) from err
         except MyRideAPIError as err:
             raise UpdateFailed(f"Failed to communicate with My Ride K-12 API: {err}") from err
 
         self._async_save_refresh_token()
+        self._async_check_signin_expiry()
 
         # Re-apply any live ETAs from SignalR that are currently stored
         for student in students:

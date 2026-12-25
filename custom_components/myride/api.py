@@ -5,6 +5,7 @@ import secrets
 import time
 import jwt
 import aiohttp
+from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Dict, Any, Optional, Tuple
 from urllib.parse import urlencode, urlparse, parse_qs, quote
 
@@ -27,16 +28,20 @@ TOKEN_RENEW_MARGIN = 300
 # Some districts sign in at their own My Ride address with their own Cognito app client on the
 # same hosted-UI login domain, pool, token endpoint and scopes; the FCPS client federates to the
 # district's SSO. Both values are public in each site's appsettings config.
+# signin_lifetime_days: how long a sign-in (refresh token) lasts; Tyler sets it per app client and
+# refreshing doesn't extend it. Generic: Cognito's default 30 days. FCPS: 5 days, observed.
 SIGNIN_SITES = {
     "generic": {
         "label": "My Ride K-12 (generic site)",
         "client_id": CLIENT_ID,
         "redirect_uri": REDIRECT_URI,
+        "signin_lifetime_days": 30,
     },
     "fcps": {
         "label": "FCPS My Ride",
         "client_id": "4kglamo8q0625b9ppl1bi30os6",
         "redirect_uri": "https://fcps.myridek12.tylerapp.com/authentication/login-callback",
+        "signin_lifetime_days": 5,
     },
 }
 DEFAULT_SITE = "generic"
@@ -52,7 +57,7 @@ def resolve_site(site: Optional[str] = None) -> str:
     return site
 
 
-def get_site(site: Optional[str] = None) -> Dict[str, str]:
+def get_site(site: Optional[str] = None) -> Dict[str, Any]:
     """Return the label, client ID and redirect URI for a sign-in site (generic when unset or unknown)."""
     return SIGNIN_SITES[resolve_site(site)]
 
@@ -125,6 +130,15 @@ class MyRideAPI:
         self._clock = clock
         # When the access token expires (clock seconds); None if its lifetime is unknown.
         self._access_expires_at: Optional[float] = None
+        # When the user last signed in (the ID token's auth_time; a refresh keeps it).
+        self.signed_in_at: Optional[datetime] = None
+
+    @property
+    def signin_expires_at(self) -> Optional[datetime]:
+        """When the sign-in (refresh token) expires and the user must sign in again; None if unknown."""
+        if self.signed_in_at is None:
+            return None
+        return self.signed_in_at + timedelta(days=self._site_config["signin_lifetime_days"])
 
     async def _async_ensure_fresh_token(self) -> None:
         """Renew the access token shortly before it expires, so requests don't hit a 401."""
@@ -196,6 +210,12 @@ class MyRideAPI:
                 try:
                     claims = jwt.decode(self.id_token, options={"verify_signature": False})
                     districts = claims.get("cognito:groups", [])
+                    auth_time = claims.get("auth_time")
+                    self.signed_in_at = (
+                        datetime.fromtimestamp(auth_time, tz=timezone.utc)
+                        if isinstance(auth_time, (int, float))
+                        else None
+                    )
                     _LOGGER.info("Authentication successful. Linked districts count: %s", len(districts))
                     return districts
                 except Exception as token_err:

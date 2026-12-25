@@ -40,5 +40,22 @@
     "abort": {
       "reauth_successful": "Signed in again."
     }
+  },
+  "issues": {
+    "signin_expiring": {
+      "title": "My Ride K-12 sign-in expires {expires}",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Sign in to My Ride K-12 again",
+            "description": "My Ride K-12 limits how long a sign-in lasts (5 days for FCPS, 30 days on the generic site), and Home Assistant can't extend it. When it runs out, bus tracking stops until you sign in again.\n\nSelect **Submit** to sign in now."
+          }
+        },
+        "abort": {
+          "entry_removed": "This My Ride K-12 entry no longer exists.",
+          "sign_in_again": "Continue with the sign-in."
+        }
+      }
+    }
   }
 }

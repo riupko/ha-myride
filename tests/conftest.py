@@ -162,8 +162,46 @@ sys.modules["homeassistant.exceptions"] = ha_exceptions
 sys.modules["homeassistant.util"] = ha_util
 sys.modules["homeassistant.util.dt"] = ha_dt_util
 
+# Repair issues and the repairs platform
+class IssueSeverity:
+    CRITICAL = "critical"
+    ERROR = "error"
+    WARNING = "warning"
+
+
+ha_issue_registry = MagicMock()
+ha_issue_registry.IssueSeverity = IssueSeverity
+ha_helpers.issue_registry = ha_issue_registry
+sys.modules["homeassistant.helpers.issue_registry"] = ha_issue_registry
+
+
+class FlowType:
+    CONFIG_FLOW = "config_flow"
+    OPTIONS_FLOW = "options_flow"
+    CONFIG_SUBENTRIES_FLOW = "config_subentries_flow"
+
+
+class MockRepairsFlow:
+    hass = None
+
+    def async_show_form(self, step_id, data_schema=None, errors=None, description_placeholders=None):
+        return {"type": "form", "step_id": step_id}
+
+    def async_create_entry(self, data, title=""):
+        return {"type": "create_entry", "data": data}
+
+    def async_abort(self, reason, next_flow=None, description_placeholders=None):
+        return {"type": "abort", "reason": reason, "next_flow": next_flow}
+
+
+ha_repairs = MagicMock()
+ha_repairs.RepairsFlow = MockRepairsFlow
+ha_repairs.FlowType = FlowType
+ha_config_entries.SOURCE_REAUTH = "reauth"
+
 # Register platforms
 sys.modules["homeassistant.components"] = MagicMock()
+sys.modules["homeassistant.components.repairs"] = ha_repairs
 sys.modules["homeassistant.components.sensor"] = ha_sensor
 sys.modules["homeassistant.components.device_tracker"] = ha_tracker
 sys.modules["homeassistant.components.device_tracker.config_entry"] = ha_tracker

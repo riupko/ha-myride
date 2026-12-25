@@ -332,6 +332,7 @@ async def test_new_day_poll_does_not_reapply_yesterdays_etas():
     api = MagicMock()
     api.async_get_students = AsyncMock(side_effect=lambda: students())
     api.async_get_buses = AsyncMock(return_value=[])
+    api.signin_expires_at = None
 
     with patch.object(dt_util, "now", return_value=DAY_1):
         coordinator = MyRideDataUpdateCoordinator(MagicMock(), api, MagicMock())
