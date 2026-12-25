@@ -263,11 +263,14 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 # server: escape both so neither can add query parameters.
                 tenant = quote(str(self.api.district_id), safe="")
                 negotiate_url = f"https://myridek12.tylerapi.com/livevehiclehub/negotiate?x-tenant-id={tenant}"
+                await self.api._async_ensure_fresh_token()
                 headers = self.api._get_headers()
                 
                 async with session.post(negotiate_url, headers=headers) as resp:
-                    if resp.status == 401:
-                        _LOGGER.info("Cognito token expired during SignalR negotiation, refreshing")
+                    # The hub answers an expired token with 403 (sometimes 401). Renew it; if the refresh
+                    # token is rejected, MyRideAuthError below stops the loop and starts reauth.
+                    if resp.status in (401, 403):
+                        _LOGGER.info("Access token rejected (%s) during SignalR negotiation, refreshing", resp.status)
                         await self.api.async_refresh()
                         headers = self.api._get_headers()
                         async with session.post(negotiate_url, headers=headers) as retry_resp:

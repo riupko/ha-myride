@@ -213,6 +213,25 @@ async def test_live_updates_start_reauth_when_refresh_token_is_rejected():
     entry.async_start_reauth.assert_called_once_with(hass)
 
 @pytest.mark.asyncio
+async def test_live_updates_stop_on_403_when_refresh_token_is_rejected():
+    """The hub answers an expired token with 403: renew it first, and stop (asking the user to sign
+    in again) if the refresh token is rejected, instead of retrying every minute."""
+    hass = MagicMock()
+    entry = MagicMock()
+    session = fake_session()
+    session.post.side_effect = [
+        FakeResponse(status=403),  # negotiate: access token expired
+        FakeResponse(status=400, json_data={"error": "invalid_grant"}),  # refresh token rejected
+    ]
+    coordinator = MyRideDataUpdateCoordinator(hass, _live_api(session), entry)
+
+    with patch("custom_components.myride.asyncio.sleep", AsyncMock(side_effect=AssertionError("retried"))):
+        await coordinator._async_run_signalr()
+
+    assert session.post.call_args.kwargs["data"]["grant_type"] == "refresh_token"
+    entry.async_start_reauth.assert_called_once_with(hass)
+
+@pytest.mark.asyncio
 async def test_live_update_urls_escape_tenant_and_connection_token():
     """Values from the (unverified) ID token and the server can't add query parameters to the URLs."""
     session = fake_session(post_response=_negotiate_ok("tok&evil=1"))
