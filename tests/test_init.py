@@ -553,3 +553,37 @@ async def test_async_migrate_entity_ids_route_name_with_am_word():
 
 
 
+
+def _token_entry():
+    entry = MagicMock()
+    entry.entry_id = "entry-1"
+    entry.data = {"district_id": "district-1", "refresh_token": "refresh-1", "signin_site": "fcps"}
+    return entry
+
+def _token_api(refresh_token):
+    api = MagicMock()
+    api.async_get_students = AsyncMock(return_value=[])
+    api.async_get_buses = AsyncMock(return_value=[])
+    api.signin_expires_at = None
+    api.refresh_token = refresh_token
+    return api
+
+@pytest.mark.asyncio
+async def test_rotated_refresh_token_saved_to_the_entry():
+    """If My Ride returns a new refresh token, it's saved, so a restart doesn't reuse a revoked one."""
+    hass = MagicMock()
+    entry = _token_entry()
+
+    await MyRideDataUpdateCoordinator(hass, _token_api("refresh-2"), entry)._async_update_data()
+
+    hass.config_entries.async_update_entry.assert_called_once_with(
+        entry, data={"district_id": "district-1", "refresh_token": "refresh-2", "signin_site": "fcps"}
+    )
+
+@pytest.mark.asyncio
+async def test_unchanged_refresh_token_not_written():
+    hass = MagicMock()
+
+    await MyRideDataUpdateCoordinator(hass, _token_api("refresh-1"), _token_entry())._async_update_data()
+
+    hass.config_entries.async_update_entry.assert_not_called()

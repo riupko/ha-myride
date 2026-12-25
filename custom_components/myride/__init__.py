@@ -358,6 +358,20 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 break
             backoff = min(60, backoff * 2)
 
+    def _async_save_refresh_token(self) -> None:
+        """Save the refresh token to the entry if My Ride rotated it.
+
+        With refresh-token rotation on, the old token is revoked shortly after a renewal, so a
+        restart must start from the newest one. Without rotation the token never changes.
+        """
+        token = self.api.refresh_token
+        if self._entry is None or not token or self._entry.data.get(CONF_REFRESH_TOKEN) == token:
+            return
+        _LOGGER.debug("My Ride K-12 issued a new refresh token; saving it")
+        self.hass.config_entries.async_update_entry(
+            self._entry, data={**self._entry.data, CONF_REFRESH_TOKEN: token}
+        )
+
     def _roll_over_day(self) -> None:
         """On the first update of a new day, drop the previous day's state.
 
@@ -524,6 +538,8 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except MyRideAPIError as err:
             raise UpdateFailed(f"Failed to communicate with My Ride K-12 API: {err}") from err
+
+        self._async_save_refresh_token()
 
         # Re-apply any live ETAs from SignalR that are currently stored
         for student in students:
