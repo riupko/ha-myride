@@ -2,9 +2,13 @@
 
 The journey: user name + password, then a device profile. A device FCPS doesn't know yet must enter
 the code from the user's authenticator app and is then remembered; a remembered device (same
-identifier and metadata) goes straight to a session. With that session cookie, My Ride's hosted-UI
-authorize URL redirects (FCPS authorize -> My Ride idpresponse) to the login callback, whose code is
-exchanged with PKCE like a pasted one. The FCPS session is logged out at the end.
+identifier and metadata) goes straight to a session. Server info names the session cookie. With that
+cookie, My Ride's hosted-UI authorize URL redirects (FCPS authorize -> My Ride idpresponse) to the
+login callback, whose code is exchanged with PKCE like a pasted one. The FCPS session is logged out
+at the end.
+
+Each AM endpoint needs its own Accept-API-Version and answers 404 to any other: the journey
+(authenticate) uses resource=2.1, protocol=1.0; server info uses resource=1.1, protocol=1.0.
 
 The client answers only the steps it knows and stops on anything else. It never logs the user
 name, password, codes, session or tokens, or the device identifier.
@@ -39,7 +43,9 @@ SSO_LOGIN_HOST = "sso.fcps.edu"
 REDIRECT_HOSTS = {"login.myridek12.tylerapp.com", AM_HOST}
 MAX_STEPS = 10
 MAX_REDIRECTS = 6
+# Each endpoint answers only the API version it supports (server info says 404 to resource=2.1).
 API_HEADERS = {"Accept-API-Version": "resource=2.1, protocol=1.0", "Content-Type": "application/json"}
+SERVERINFO_HEADERS = {"Accept-API-Version": "resource=1.1, protocol=1.0"}
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide"
 DEVICE_NAME = "Home Assistant"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
@@ -308,7 +314,7 @@ class FcpsSignIn:
         """Use the FCPS session to get a My Ride code, exchange it, and log the session out."""
         cookie_name = None
         try:
-            async with await self._request("get", SERVERINFO_URL, headers=API_HEADERS) as resp:
+            async with await self._request("get", SERVERINFO_URL, headers=SERVERINFO_HEADERS) as resp:
                 status = resp.status
                 info = await resp.json(content_type=None) if status == 200 else None
             if status >= 500:

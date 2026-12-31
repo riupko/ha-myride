@@ -15,6 +15,7 @@ from custom_components.myride.api import MyRideAuthError
 from custom_components.myride.fcps_sso import FcpsSignIn, Outcome, device_profile, new_device_id
 from tests.fakes import (
     FCPS_AUTHENTICATE,
+    FCPS_COOKIE_NAME,
     FCPS_LOGOUT,
     FCPS_SERVERINFO,
     FCPS_SUCCESS,
@@ -26,6 +27,7 @@ from tests.fakes import (
     fcps_device_step,
     fcps_remember_step,
     fcps_routes,
+    fcps_serverinfo,
     journey,
     redirect,
 )
@@ -134,7 +136,7 @@ async def test_new_device_asks_for_a_code_then_signs_in_and_remembers_the_device
     assert _inputs(posted[4]) == [("ChoiceCallback", [1])]  # "Yes, I trust this device"
 
     # The FCPS session cookie went with the redirects; the code from the callback was exchanged with PKCE.
-    assert jar.filter_cookies(URL("https://aic.fcps.edu/am/oauth2/authorize"))["fcps-session"].value == "sso-token-1"
+    assert jar.filter_cookies(URL("https://aic.fcps.edu/am/oauth2/authorize"))[FCPS_COOKIE_NAME].value == "sso-token-1"
     authorize_url = next(u for m, u, kw in session.requests if u.startswith(MYRIDE_AUTHORIZE))
     query = parse_qs(urlparse(authorize_url).query)
     assert query["client_id"] == ["4kglamo8q0625b9ppl1bi30os6"]
@@ -149,7 +151,54 @@ async def test_new_device_asks_for_a_code_then_signs_in_and_remembers_the_device
     # The FCPS session is logged out afterwards.
     method, url, kwargs = session.requests[-1]
     assert (method, url) == ("POST", f"{FCPS_LOGOUT}?_action=logout")
-    assert kwargs["headers"]["fcps-session"] == "sso-token-1"
+    assert kwargs["headers"][FCPS_COOKIE_NAME] == "sso-token-1"
+
+
+@pytest.mark.asyncio
+async def test_first_setup_signs_in_against_fcps_api_versions():
+    """Regression: server info answers 404 to the journey's API version (resource=2.1), so the
+    first real setup stopped after the "trust this device" answer. The fake answers like FCPS."""
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step(), fcps_remember_step(), FCPS_SUCCESS)
+    )
+    jar = aiohttp.CookieJar()
+    client = FcpsSignIn(session, jar)
+    api = _api()
+
+    started = await client.async_start(USER, PASSWORD, DEVICE_ID, api)
+    finished = await client.async_submit_code(started.pending, CODE, api)
+
+    assert started.outcome is Outcome.CODE_REQUIRED
+    assert (finished.outcome, finished.detail, finished.districts) == (Outcome.SIGNED_IN, "", ["district-1"])
+    assert [(m, u.split("?")[0]) for m, u, kw in session.requests][:7] == [
+        ("POST", FCPS_AUTHENTICATE),  # start
+        ("POST", FCPS_AUTHENTICATE),  # user name + password
+        ("POST", FCPS_AUTHENTICATE),  # device profile
+        ("POST", FCPS_AUTHENTICATE),  # code
+        ("POST", FCPS_AUTHENTICATE),  # trust this device
+        ("GET", FCPS_SERVERINFO),
+        ("GET", MYRIDE_AUTHORIZE),
+    ]
+    versions = [(u.split("?")[0], kw["headers"].get("Accept-API-Version")) for m, u, kw in session.requests]
+    assert versions[4:6] == [
+        (FCPS_AUTHENTICATE, "resource=2.1, protocol=1.0"),
+        (FCPS_SERVERINFO, "resource=1.1, protocol=1.0"),
+    ]
+    assert jar.filter_cookies(URL("https://aic.fcps.edu/am/oauth2/authorize"))["0a1b2c3d4e5f607"].value == "sso-token-1"
+    assert api.async_exchange_code.await_args.args[0] == "code-123"
+
+
+@pytest.mark.parametrize(
+    "version, status",
+    [("resource=1.1, protocol=1.0", 200), ("resource=2.1, protocol=1.0", 404), (None, 404)],
+)
+def test_fake_server_info_answers_only_its_api_version(version, status):
+    headers = {"Accept-API-Version": version} if version else {}
+
+    response = fcps_serverinfo()(FCPS_SERVERINFO, {"headers": headers})
+
+    assert response.status == status
+    assert ("cookieName" in response._json_data) is (status == 200)
 
 
 @pytest.mark.asyncio
@@ -283,7 +332,7 @@ async def test_malformed_code_step_stops_cleanly():
 )
 async def test_illegal_cookie_name_stops_cleanly(cookie_name):
     routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
-    routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=200, json_data={"cookieName": cookie_name})]
+    routes[("GET", FCPS_SERVERINFO)] = [fcps_serverinfo({"cookieName": cookie_name})]
     session = ScriptedSession(routes)
     api = _api()
 
@@ -296,10 +345,11 @@ async def test_illegal_cookie_name_stops_cleanly(cookie_name):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cookie_name", ["iPlanetDirectoryPro", "abc123-xyz_1"])
+# FCPS's real name is 15 lowercase hex characters, like the last one.
+@pytest.mark.parametrize("cookie_name", ["iPlanetDirectoryPro", "abc123-xyz_1", "fedcba987654321"])
 async def test_ordinary_cookie_name_signs_in_and_logs_out(cookie_name):
     routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
-    routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=200, json_data={"cookieName": cookie_name})]
+    routes[("GET", FCPS_SERVERINFO)] = [fcps_serverinfo({"cookieName": cookie_name})]
     session = ScriptedSession(routes)
     jar = aiohttp.CookieJar()
 

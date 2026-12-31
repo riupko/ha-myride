@@ -159,11 +159,37 @@ def fcps_remember_step(auth_id="auth-4"):
 
 
 FCPS_SUCCESS = {"tokenId": "sso-token-1", "successUrl": "/enduser/?realm=/alpha", "realm": "/alpha"}
-FCPS_SERVERINFO_BODY = {"cookieName": "fcps-session", "domains": ["aic.fcps.edu"]}
+# Like the real one: 15 lowercase hex characters (a placeholder, not FCPS's name).
+FCPS_COOKIE_NAME = "0a1b2c3d4e5f607"
+FCPS_SERVERINFO_BODY = {"cookieName": FCPS_COOKIE_NAME, "domains": []}
+
+# Each FCPS endpoint answers only the API version it supports; any other gets FCPS's 404.
+FCPS_AUTHENTICATE_VERSION = "resource=2.1, protocol=1.0"
+FCPS_SERVERINFO_VERSION = "resource=1.1, protocol=1.0"
+
+
+def fcps_not_found():
+    return FakeResponse(status=404, json_data={"code": 404, "reason": "Not Found", "message": "Resource not found"})
+
+
+def versioned(response, version):
+    """A scripted answer that is `response` only if the request asks for API `version`."""
+
+    def answer(url, kwargs):
+        if (kwargs.get("headers") or {}).get("Accept-API-Version") != version:
+            return fcps_not_found()
+        return response(url, kwargs) if callable(response) else response
+
+    return answer
+
+
+def fcps_serverinfo(body=None):
+    """FCPS's server info: 200 with `body` (the cookie name) when asked with version 1.1, else 404."""
+    return versioned(FakeResponse(status=200, json_data=FCPS_SERVERINFO_BODY if body is None else body), FCPS_SERVERINFO_VERSION)
 
 
 def journey(*bodies, status=200):
-    return [FakeResponse(status=status, json_data=body) for body in bodies]
+    return [versioned(FakeResponse(status=status, json_data=body), FCPS_AUTHENTICATE_VERSION) for body in bodies]
 
 
 def redirect(location):
@@ -188,7 +214,7 @@ def fcps_routes(*journey_bodies, final_hop=None, callback_state=None, logout_sta
 
     return {
         ("POST", FCPS_AUTHENTICATE): journey(*journey_bodies),
-        ("GET", FCPS_SERVERINFO): [FakeResponse(status=200, json_data=FCPS_SERVERINFO_BODY)],
+        ("GET", FCPS_SERVERINFO): [fcps_serverinfo()],
         ("GET", MYRIDE_AUTHORIZE): [authorize],
         ("GET", FCPS_AM_AUTHORIZE): [final_hop or redirect(f"{MYRIDE_IDPRESPONSE}?code=idp-code&state=idp-state")],
         ("GET", MYRIDE_IDPRESPONSE): [idpresponse],

@@ -17,6 +17,7 @@ from tests.fakes import (
     fcps_device_step,
     fcps_remember_step,
     fcps_routes,
+    fcps_serverinfo,
     journey,
 )
 
@@ -109,7 +110,7 @@ async def test_set_up_offers_change_or_turn_off():
 async def test_illegal_cookie_name_from_fcps_shows_a_form_error(mock_api_class):
     _exchange_api(mock_api_class)
     routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
-    routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=200, json_data={"cookieName": "bad name"})]
+    routes[("GET", FCPS_SERVERINFO)] = [fcps_serverinfo({"cookieName": "bad name"})]
     session = ScriptedSession(routes)
     flow, _ = _flow(BASE_DATA)
     create, device, ir = _patched(session)
