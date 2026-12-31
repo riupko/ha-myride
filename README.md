@@ -51,6 +51,16 @@ This integration has been reverse-engineered from the My Ride K-12 API and authe
 6. If your account is associated with multiple school districts (tenants), you will be presented with a dropdown list to choose which district to track.
 7. Click submit to complete setup. Your students, sensors, and bus trackers will be automatically discovered.
 
+### Automatic sign-in (FCPS only, optional)
+
+FCPS My Ride sign-ins last 5 days, and refreshing doesn't extend them, so normally Home Assistant asks you to sign in again every few days. With automatic sign-in, Home Assistant signs in to FCPS again by itself before the sign-in runs out.
+
+To set it up, go to **Settings** -> **Devices & Services** -> **My Ride K-12** -> **Configure**, and enter your FCPS user name and password. FCPS then asks for the 6-digit code from your authenticator app, once. After that, FCPS remembers Home Assistant and doesn't ask for a code again. **Configure** also lets you change the sign-in or turn automatic sign-in off.
+
+* **What's stored:** your FCPS user name and password, and a random device ID, in the config entry (Home Assistant's `.storage`, in plain text, so also in your backups). Turning automatic sign-in off removes them. No authenticator secret is stored; the code is entered by you, once.
+* **Your FCPS account** lists Home Assistant as a trusted device named "Home Assistant". If you remove it there, automatic sign-in stops until you set it up again with a new code.
+* **If it fails** (for example, after you change your FCPS password), Home Assistant shows a repair, **Automatic sign-in needs attention**, saying why, and you sign in by hand as before. It tries at most once an hour, and doesn't retry a rejected password until you fix it in **Configure**.
+
 ### Upgrading from 0.2.x
 
 My Ride K-12 turned off the username/password sign-in (`USER_PASSWORD_AUTH`) that 0.2.x used, so 0.2.x fails with `USER_PASSWORD_AUTH flow not enabled for this client`. After upgrading, Home Assistant shows **Re-authenticate** on the existing My Ride K-12 entry. Sign in as above; your entities stay as they are, and the stored password is removed.
@@ -60,7 +70,7 @@ My Ride K-12 turned off the username/password sign-in (`USER_PASSWORD_AUTH`) tha
 ## Security & Privacy
 
 * **100% Local Execution:** All network communication goes directly from your local Home Assistant instance to the official Tyler Tech endpoints (`https://myridek12.tylerapi.com` and Cognito). No intermediate servers, proxies, or analytics trackers are used.
-* **Storage:** Your password is never seen or stored by Home Assistant; you type it only on the My Ride K-12 login page. The Cognito refresh token is stored in the config entry (Home Assistant's `.storage`, in plain text like other integrations' credentials, so it is also in your backups), so the integration can renew access after a restart. Access and ID tokens are held in memory. If the refresh token is rejected, Home Assistant asks you to re-authenticate.
+* **Storage:** Your password is never seen or stored by Home Assistant; you type it only on the My Ride K-12 login page. (The one exception is FCPS [automatic sign-in](#automatic-sign-in-fcps-only-optional), which you turn on yourself and which stores your FCPS user name and password.) The Cognito refresh token is stored in the config entry (Home Assistant's `.storage`, in plain text like other integrations' credentials, so it is also in your backups), so the integration can renew access after a restart. Access and ID tokens are held in memory. If the refresh token is rejected, Home Assistant asks you to re-authenticate.
 * **Recorded data:** The entities hold student names, stop locations, the driver's name and bus positions, and each live bus position fires a `myride_telemetry_updated` event; Home Assistant's recorder keeps both by default. To keep the events out of the database, add `myride_telemetry_updated` to `recorder: exclude: event_types:`.
 * **Log Sanitization:** Sensitive private data (e.g., student names, home addresses, coordinates, and Cognito Bearer headers) are filtered and never logged to `homeassistant.log`, even when debug logging is active.
 
