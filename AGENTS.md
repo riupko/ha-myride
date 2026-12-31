@@ -16,6 +16,8 @@ This repository adheres to Justin's global operational profile and system conven
   * `api.py`: `MyRideAPI` handling AWS Cognito hosted UI authentication (authorization code with PKCE, refresh token grant) and REST API endpoints (`/api/student`, `/api/bus`).
   * `config_flow.py`: Home Assistant UI configuration flow, which asks for the sign-in site (stored in the entry), shows the hosted UI sign-in link, exchanges the pasted callback URL's code for tokens, discovers linked school district tenants, and handles reauth. Its options flow sets up optional automatic sign-in on FCPS entries.
   * `fcps_sso.py`: Browserless FCPS sign-in (ForgeRock journey at `aic.fcps.edu`: user name + password, device profile, an authenticator code on a new device, "remember this device"), then the hosted-UI redirects to a callback code exchanged with PKCE. The coordinator runs it when automatic sign-in is set up and the sign-in is about to expire or is rejected; failures raise an "Automatic sign-in needs attention" repair.
+  * `diagnostics.py`: Config-entry diagnostics. Redacts the refresh token, the FCPS user name, password and device ID, and the district; adds only sign-in and connection state (no student, stop or location data).
+  * `repairs.py`: Fix flow for the "sign-in expires soon" repair, which opens the reauth flow.
   * `const.py`: Domain constants, default polling intervals, and field access helpers (`get_field`).
   * `sensor.py`: Student route sensors (`MyRideNextStopSensor`, `MyRideBusStatusSensor`).
   * `device_tracker.py`: GPS tracker entities (`MyRideBusTracker`) reporting bus location, speed, and heading.
