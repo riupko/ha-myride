@@ -478,11 +478,20 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             _LOGGER.info("Signing in to FCPS My Ride automatically")
             previous = {name: getattr(self.api, name, None) for name in _API_SIGNIN_STATE}
             result = await self._async_run_auto_sign_in(*credentials)
-            if result.outcome is Outcome.SIGNED_IN and not result.covers(self._entry.data.get(CONF_DISTRICT_ID)):
-                # The account no longer has this entry's district: keep the sign-in the API had.
-                for name, value in previous.items():
-                    setattr(self.api, name, value)
-                result = SignInResult(Outcome.WRONG_ACCOUNT)
+            if result.outcome is Outcome.SIGNED_IN:
+                if not result.covers(self._entry.data.get(CONF_DISTRICT_ID)):
+                    # The account no longer has this entry's district.
+                    failed = SignInResult(Outcome.WRONG_ACCOUNT)
+                elif not result.refresh_token or result.refresh_token == previous["refresh_token"]:
+                    # No refresh token of its own (the API keeps the old one then): worth another try.
+                    failed = SignInResult(Outcome.NOT_ACCEPTED, "no refresh token")
+                else:
+                    failed = None
+                if failed is not None:
+                    # Keep the sign-in the API had.
+                    for name, value in previous.items():
+                        setattr(self.api, name, value)
+                    result = failed
             self._auto_signin_ok = result.outcome is Outcome.SIGNED_IN
             if self._auto_signin_ok:
                 self._async_save_refresh_token()

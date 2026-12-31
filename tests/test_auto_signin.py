@@ -310,6 +310,46 @@ async def test_sign_in_without_the_entrys_district_falls_back_to_reauth():
     assert await h.coordinator.async_try_auto_sign_in() is False
 
 
+def _no_new_refresh_token_api(token):
+    """An API whose new sign-in comes back without a refresh token of its own.
+
+    Like MyRideAPI, a token response without one leaves the refresh token it had (or the given one).
+    """
+    api = _other_district_api()
+
+    async def exchange(code, verifier):
+        api.refresh_token = api.refresh_token if token == "kept" else token
+        api.access_token = "access-new"
+        api.id_token = "id-new"
+        api.signed_in_at = EXPIRES
+        api._access_expires_at = 9999.0
+        return ["district-1"]
+
+    api.async_exchange_code = AsyncMock(side_effect=exchange)
+    return api
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", [None, "", "kept"])
+async def test_sign_in_without_a_new_refresh_token_keeps_the_old_one_and_retries(token):
+    api = _no_new_refresh_token_api(token)
+    h = Harness(_remembered(), _remembered(), api=api)
+
+    await h.update(IN_WINDOW)
+
+    assert h.entry.data == AUTO_DATA  # nothing saved, not stopped
+    assert h.issues()["auto_signin_entry-1"]["translation_key"] == "auto_signin_not_accepted"
+    assert "auto_signin_entry-1" not in h.deleted()
+    # The API goes on with the sign-in it had.
+    assert (api.refresh_token, api.access_token, api.id_token) == ("refresh-old", "access-old", "id-old")
+    assert (api.signed_in_at, api._access_expires_at) == (EXPIRES - timedelta(days=5), 4600.0)
+
+    # Tried again an hour later.
+    h.clock.now += 3600
+    await h.update(IN_WINDOW)
+    assert len(h.used) == 2
+
+
 def test_wrong_account_repair_text():
     import json
     from pathlib import Path

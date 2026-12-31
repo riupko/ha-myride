@@ -303,6 +303,32 @@ async def test_account_for_another_district_is_not_saved(mock_api_class):
     flow.hass.config_entries.async_update_entry.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", [None, ""])
+@patch("custom_components.myride.config_flow.MyRideAPI")
+async def test_sign_in_without_a_refresh_token_is_not_saved(mock_api_class, token):
+    api = _exchange_api(mock_api_class)
+
+    async def exchange(code, verifier):
+        api.refresh_token = token
+        return ["district-1"]
+
+    api.async_exchange_code = AsyncMock(side_effect=exchange)
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+    flow, entry = _flow(AUTO_DATA)
+    create, device, ir = _patched(session)
+
+    with create, device, ir as mock_ir:
+        result = await flow.async_step_credentials({"username": USER, "password": "new-password"})
+
+    assert (result["type"], result["step_id"], result["errors"]) == ("form", "credentials", {"base": "not_accepted"})
+    flow.hass.config_entries.async_update_entry.assert_not_called()
+    flow.hass.config_entries.async_schedule_reload.assert_not_called()
+    mock_ir.async_delete_issue.assert_not_called()
+    assert entry.data == AUTO_DATA
+    assert session.detached
+
+
 OTHER_DEVICE_ID = "fedcba9876543210fedcba9876543210fedcba98"
 
 

@@ -312,6 +312,9 @@ class MyRideOptionsFlow(config_entries.OptionsFlow):
         entry = self.config_entry
         if not result.covers(entry.data.get(CONF_DISTRICT_ID)):
             return "wrong_account"
+        if not result.refresh_token:
+            # My Ride signed in but gave no refresh token: keep the sign-in the entry has.
+            return "not_accepted"
         data = {key: value for key, value in entry.data.items() if key != CONF_FCPS_BLOCKED}
         data.update(
             {
