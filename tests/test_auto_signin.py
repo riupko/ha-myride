@@ -250,6 +250,79 @@ async def test_rejected_my_ride_code_raises_the_not_accepted_repair():
     assert h.issues()["auto_signin_entry-1"]["translation_key"] == "auto_signin_not_accepted"
 
 
+def _other_district_api():
+    """An API whose new sign-in is for an account without the entry's district."""
+    api = _api()
+    api.access_token = "access-old"
+    api.id_token = "id-old"
+    api.signed_in_at = EXPIRES - timedelta(days=5)
+    api._access_expires_at = 4600.0
+
+    async def exchange(code, verifier):
+        api.refresh_token = "refresh-other"
+        api.access_token = "access-other"
+        api.id_token = "id-other"
+        api.signed_in_at = EXPIRES
+        api._access_expires_at = 9999.0
+        return ["district-9"]
+
+    api.async_exchange_code = AsyncMock(side_effect=exchange)
+    return api
+
+
+@pytest.mark.asyncio
+async def test_sign_in_without_the_entrys_district_is_not_saved_and_stops():
+    api = _other_district_api()
+    h = Harness(_remembered(), api=api)
+
+    await h.update(IN_WINDOW)
+
+    assert h.entry.data == {**AUTO_DATA, "fcps_signin_blocked": "wrong_account"}
+    assert h.issues()["auto_signin_entry-1"] == {
+        "is_fixable": False,
+        "is_persistent": False,
+        "severity": "warning",
+        "translation_key": "auto_signin_wrong_account",
+    }
+    assert "auto_signin_entry-1" not in h.deleted()
+    # The API goes on with the sign-in it had.
+    assert (api.refresh_token, api.access_token, api.id_token) == ("refresh-old", "access-old", "id-old")
+    assert (api.signed_in_at, api._access_expires_at) == (EXPIRES - timedelta(days=5), 4600.0)
+
+    # Stopped: not tried again.
+    h.clock.now += 7200
+    await h.update(IN_WINDOW)
+    assert len(h.used) == 1
+
+
+@pytest.mark.asyncio
+async def test_sign_in_without_the_entrys_district_falls_back_to_reauth():
+    api = _other_district_api()
+    api.async_get_students = AsyncMock(side_effect=MyRideAPIError("401"))
+    api.async_refresh = AsyncMock(side_effect=MyRideAuthError("invalid_grant"))
+    h = Harness(_remembered(), api=api)
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await h.update(BEFORE_WINDOW)
+
+    assert h.entry.data["refresh_token"] == "refresh-old"
+    assert h.entry.data["fcps_signin_blocked"] == "wrong_account"
+    assert await h.coordinator.async_try_auto_sign_in() is False
+
+
+def test_wrong_account_repair_text():
+    import json
+    from pathlib import Path
+
+    strings = json.loads(
+        (Path(__file__).parent.parent / "custom_components/myride/translations/en.json").read_text(encoding="utf-8")
+    )
+    assert strings["issues"]["auto_signin_wrong_account"] == {
+        "title": "Automatic sign-in needs attention",
+        "description": "The FCPS account no longer has access to this district, so Home Assistant stopped signing in for you. Set up automatic sign-in again in **Settings › Devices & services › My Ride K-12 › Configure**.\n\nUntil then, sign in by hand when Home Assistant asks.",
+    }
+
+
 @pytest.mark.asyncio
 async def test_no_secrets_in_logs(caplog):
     caplog.set_level(logging.DEBUG)

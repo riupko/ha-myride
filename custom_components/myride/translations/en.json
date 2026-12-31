@@ -94,6 +94,10 @@
       "title": "Automatic sign-in needs attention",
       "description": "FCPS asked for something Home Assistant can't answer, so Home Assistant stopped signing in for you. Sign in once on the FCPS website to check your account, then set up automatic sign-in again in **Settings › Devices & services › My Ride K-12 › Configure**.\n\nUntil then, sign in by hand when Home Assistant asks."
     },
+    "auto_signin_wrong_account": {
+      "title": "Automatic sign-in needs attention",
+      "description": "The FCPS account no longer has access to this district, so Home Assistant stopped signing in for you. Set up automatic sign-in again in **Settings › Devices & services › My Ride K-12 › Configure**.\n\nUntil then, sign in by hand when Home Assistant asks."
+    },
     "auto_signin_not_accepted": {
       "title": "Automatic sign-in needs attention",
       "description": "FCPS signed Home Assistant in, but My Ride didn't accept the sign-in. Home Assistant tries again in an hour.\n\nIf it keeps failing, sign in by hand when Home Assistant asks."

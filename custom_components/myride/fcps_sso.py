@@ -59,6 +59,7 @@ class Outcome(Enum):
     NOT_ACCEPTED = "not_accepted"  # the FCPS session didn't lead to a My Ride sign-in
     STATE_MISMATCH = "state_mismatch"
     CANNOT_CONNECT = "cannot_connect"
+    WRONG_ACCOUNT = "wrong_account"  # signed in, but the account doesn't have the entry's district
 
 
 @dataclass
@@ -71,6 +72,10 @@ class SignInResult:
     refresh_token: Optional[str] = field(default=None, repr=False)
     # The journey's place, to continue with a code (CODE_REQUIRED, or CODE_REJECTED when FCPS asks again).
     pending: Optional[Dict[str, Any]] = field(default=None, repr=False)
+
+    def covers(self, district_id: Optional[str]) -> bool:
+        """Whether this is a sign-in to an account that has the given district."""
+        return self.outcome is Outcome.SIGNED_IN and district_id in self.districts
 
 
 def new_device_id() -> str:

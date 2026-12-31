@@ -306,7 +306,7 @@ class MyRideOptionsFlow(config_entries.OptionsFlow):
         if result.outcome is not Outcome.SIGNED_IN:
             return _OUTCOME_ERRORS.get(result.outcome, "unknown")
         entry = self.config_entry
-        if entry.data.get(CONF_DISTRICT_ID) not in result.districts:
+        if not result.covers(entry.data.get(CONF_DISTRICT_ID)):
             return "wrong_account"
         data = {key: value for key, value in entry.data.items() if key != CONF_FCPS_BLOCKED}
         data.update(

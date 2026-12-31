@@ -51,7 +51,13 @@ SIGNIN_WARNING = timedelta(hours=12)
 # Automatic sign-in: at most one attempt per this many seconds, so a broken setup doesn't hammer FCPS.
 AUTO_SIGNIN_INTERVAL = 3600
 # Failures that retrying can't fix: automatic sign-in stops until the user sets it up again.
-AUTO_SIGNIN_BLOCKING = (Outcome.REJECTED, Outcome.CODE_REQUIRED, Outcome.CODE_REJECTED, Outcome.UNEXPECTED_STEP)
+AUTO_SIGNIN_BLOCKING = (
+    Outcome.REJECTED,
+    Outcome.CODE_REQUIRED,
+    Outcome.CODE_REJECTED,
+    Outcome.UNEXPECTED_STEP,
+    Outcome.WRONG_ACCOUNT,
+)
 # The "automatic sign-in needs attention" repair's text for each failure.
 AUTO_SIGNIN_ISSUES = {
     Outcome.REJECTED: "auto_signin_rejected",
@@ -61,7 +67,10 @@ AUTO_SIGNIN_ISSUES = {
     Outcome.NOT_ACCEPTED: "auto_signin_not_accepted",
     Outcome.STATE_MISMATCH: "auto_signin_not_accepted",
     Outcome.CANNOT_CONNECT: "auto_signin_cannot_connect",
+    Outcome.WRONG_ACCOUNT: "auto_signin_wrong_account",
 }
+# The API's sign-in state, put back when an automatic sign-in turns out to be for another account.
+_API_SIGNIN_STATE = ("refresh_token", "access_token", "id_token", "signed_in_at", "_access_expires_at")
 
 
 def _async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, students: list) -> None:
@@ -465,7 +474,13 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 return self._auto_signin_ok
             self._auto_signin_at = now
             _LOGGER.info("Signing in to FCPS My Ride automatically")
+            previous = {name: getattr(self.api, name, None) for name in _API_SIGNIN_STATE}
             result = await self._async_run_auto_sign_in(*credentials)
+            if result.outcome is Outcome.SIGNED_IN and not result.covers(self._entry.data.get(CONF_DISTRICT_ID)):
+                # The account no longer has this entry's district: keep the sign-in the API had.
+                for name, value in previous.items():
+                    setattr(self.api, name, value)
+                result = SignInResult(Outcome.WRONG_ACCOUNT)
             self._auto_signin_ok = result.outcome is Outcome.SIGNED_IN
             if self._auto_signin_ok:
                 self._async_save_refresh_token()
