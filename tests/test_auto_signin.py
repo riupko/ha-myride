@@ -271,13 +271,52 @@ async def test_live_updates_go_on_after_an_automatic_sign_in():
     api._get_session = AsyncMock(return_value=MagicMock())
     api._async_ensure_fresh_token = AsyncMock(side_effect=[MyRideAuthError("invalid_grant"), asyncio.CancelledError])
     entry = _entry()
-    coordinator = MyRideDataUpdateCoordinator(_hass(), api, entry)
+    coordinator = MyRideDataUpdateCoordinator(_hass(), api, entry, sleep=AsyncMock())
     coordinator.async_try_auto_sign_in = AsyncMock(return_value=True)
 
     await coordinator._async_run_signalr()
 
     entry.async_start_reauth.assert_not_called()
     assert api._async_ensure_fresh_token.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_live_updates_back_off_while_a_recent_sign_in_keeps_being_rejected():
+    """Within the hour a past success is reported again without a new sign-in: reconnecting must
+    still wait, with a growing delay, rather than loop at once."""
+    api = MagicMock()
+    api.district_id = "district-1"
+    api._get_session = AsyncMock(return_value=MagicMock())
+    attempts = []
+
+    async def rejected():
+        attempts.append(1)
+        if len(attempts) > 20:  # bound a loop that never waits
+            raise asyncio.CancelledError
+        raise MyRideAuthError("invalid_grant")
+
+    api._async_ensure_fresh_token = AsyncMock(side_effect=rejected)
+    entry = _entry()
+    clock = Clock()
+    sleeps = []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        clock.now += seconds
+        if len(sleeps) == 5:
+            raise asyncio.CancelledError
+
+    coordinator = MyRideDataUpdateCoordinator(_hass(), api, entry, clock=clock, sleep=sleep)
+    # Automatic sign-in worked a minute ago.
+    coordinator._auto_signin_at = clock.now - 60
+    coordinator._auto_signin_ok = True
+
+    with patch("custom_components.myride.async_create_clientsession", side_effect=AssertionError("no new sign-in")):
+        await coordinator._async_run_signalr()
+
+    assert sleeps == [1, 2, 4, 8, 16]
+    assert len(attempts) == 5
+    entry.async_start_reauth.assert_not_called()
 
 
 @pytest.mark.asyncio

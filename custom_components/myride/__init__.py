@@ -5,7 +5,7 @@ import time
 import aiohttp
 import json
 from datetime import timedelta, datetime
-from typing import Callable, Dict, Any, List, Optional, Tuple
+from typing import Awaitable, Callable, Dict, Any, List, Optional, Tuple
 from urllib.parse import quote
 
 from homeassistant.config_entries import ConfigEntry
@@ -235,6 +235,7 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         api: MyRideAPI,
         entry: Optional[ConfigEntry] = None,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Optional[Callable[[float], Awaitable[None]]] = None,
     ) -> None:
         """Initialize coordinator."""
         super().__init__(
@@ -255,6 +256,7 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self.signalr_connected = False
         self._signalr_task: Optional[asyncio.Task] = None
         self._clock = clock
+        self._sleep = sleep
         self._auto_signin_lock = asyncio.Lock()
         # When automatic sign-in was last tried (clock seconds) and whether it worked.
         self._auto_signin_at: Optional[float] = None
@@ -382,14 +384,15 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 break
             except MyRideAuthError as err:
                 # The refresh token was rejected: sign in automatically if set up (FCPS) and go on.
-                if await self.async_try_auto_sign_in():
-                    continue
-                # Otherwise retrying can't help, so ask the user to sign in again.
-                _LOGGER.warning("My Ride K-12 sign-in was rejected; stopping live updates: %s", err)
                 self.signalr_connected = False
-                if self._entry is not None:
-                    self._entry.async_start_reauth(self.hass)
-                break
+                if not await self.async_try_auto_sign_in():
+                    # Otherwise retrying can't help, so ask the user to sign in again.
+                    _LOGGER.warning("My Ride K-12 sign-in was rejected; stopping live updates: %s", err)
+                    if self._entry is not None:
+                        self._entry.async_start_reauth(self.hass)
+                    break
+                # Still back off before reconnecting: within the hour a past success is reported again
+                # without a new sign-in, so a server that keeps rejecting it mustn't be retried at once.
             except Exception as err:
                 _LOGGER.error("Error in SignalR connection: %s", err)
                 self.signalr_connected = False
@@ -397,7 +400,7 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             # Reconnect delay with exponential backoff capped at 60s
             _LOGGER.info("Attempting reconnection in %s seconds...", backoff)
             try:
-                await asyncio.sleep(backoff)
+                await (self._sleep or asyncio.sleep)(backoff)
             except asyncio.CancelledError:
                 break
             backoff = min(60, backoff * 2)
