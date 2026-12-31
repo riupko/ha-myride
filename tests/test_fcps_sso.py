@@ -258,7 +258,29 @@ async def test_malformed_code_step_stops_cleanly():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cookie_name", ["bad name", "a=b", "x\ny", "a:b", "[x]", "café"])
+@pytest.mark.parametrize(
+    "cookie_name",
+    [
+        "bad name",
+        "a=b",
+        "x\ny",
+        "a:b",
+        "[x]",
+        "café",
+        # Legal tokens, but outside letters, digits, "_" and "-".
+        "a.b",
+        "a!b",
+        "a|b",
+        # Headers the requests already send.
+        "Content-Type",
+        "content-type",
+        "Accept-API-Version",
+        "User-Agent",
+        "USER-AGENT",
+        "Cookie",
+        "Host",
+    ],
+)
 async def test_illegal_cookie_name_stops_cleanly(cookie_name):
     routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
     routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=200, json_data={"cookieName": cookie_name})]
@@ -271,6 +293,28 @@ async def test_illegal_cookie_name_stops_cleanly(cookie_name):
     api.async_exchange_code.assert_not_awaited()
     # Nothing goes out with the illegal name: no redirects and no logout header built from it.
     assert [(m, u.split("?")[0]) for m, u, kw in session.requests][-1] == ("GET", FCPS_SERVERINFO)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookie_name", ["iPlanetDirectoryPro", "abc123-xyz_1"])
+async def test_ordinary_cookie_name_signs_in_and_logs_out(cookie_name):
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+    routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=200, json_data={"cookieName": cookie_name})]
+    session = ScriptedSession(routes)
+    jar = aiohttp.CookieJar()
+
+    result = await FcpsSignIn(session, jar).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.SIGNED_IN
+    assert jar.filter_cookies(URL("https://aic.fcps.edu/am/oauth2/authorize"))[cookie_name].value == "sso-token-1"
+    method, url, kwargs = session.requests[-1]
+    assert (method, url) == ("POST", f"{FCPS_LOGOUT}?_action=logout")
+    assert kwargs["headers"] == {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide",
+        "Accept-API-Version": "resource=2.1, protocol=1.0",
+        "Content-Type": "application/json",
+        cookie_name: "sso-token-1",
+    }
 
 
 @pytest.mark.asyncio

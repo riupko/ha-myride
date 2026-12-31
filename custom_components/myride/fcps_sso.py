@@ -43,9 +43,17 @@ API_HEADERS = {"Accept-API-Version": "resource=2.1, protocol=1.0", "Content-Type
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide"
 DEVICE_NAME = "Home Assistant"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
-# A legal cookie and header name (an RFC 9110 token): the session cookie name from server info is
-# used as both.
-_TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+# The session cookie name from server info is used as both a cookie and a header name: allow only
+# letters, digits, "_" and "-", and no header these requests already send (compared without case).
+_COOKIE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_SENT_HEADERS = {
+    name.lower()
+    for name in (*API_HEADERS, "User-Agent", "Cookie", "Host", "Accept", "Accept-Encoding", "Content-Length", "Connection")
+}
+
+
+def _usable_cookie_name(name: str) -> bool:
+    return bool(_COOKIE_NAME.fullmatch(name)) and name.lower() not in _SENT_HEADERS
 
 
 class Outcome(Enum):
@@ -305,8 +313,8 @@ class FcpsSignIn:
             cookie_name = info.get("cookieName") if isinstance(info, dict) else None
             if not isinstance(cookie_name, str) or not cookie_name:
                 return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "server info without a cookie name"))
-            if not _TOKEN.fullmatch(cookie_name):
-                # Neither a cookie nor a header can carry it, so nothing is sent with it.
+            if not _usable_cookie_name(cookie_name):
+                # Not a name to send as a cookie and a header, so nothing is sent with it.
                 return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "server info with an illegal cookie name"))
             self._jar.update_cookies({cookie_name: token_id}, response_url=URL(f"https://{AM_HOST}/"))
             return await self._redeem(api)
@@ -317,7 +325,7 @@ class FcpsSignIn:
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             return self._report(SignInResult(Outcome.CANNOT_CONNECT, type(err).__name__))
         finally:
-            if isinstance(cookie_name, str) and _TOKEN.fullmatch(cookie_name):
+            if isinstance(cookie_name, str) and _usable_cookie_name(cookie_name):
                 await self._logout(cookie_name, token_id)
 
     async def _redeem(self, api) -> SignInResult:
