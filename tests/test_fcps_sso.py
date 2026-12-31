@@ -1,0 +1,320 @@
+"""The FCPS sign-in journey (ForgeRock): user name + password, device profile, an authenticator
+code on a new device, then My Ride's hosted-UI redirects to a code exchanged with PKCE."""
+import base64
+import hashlib
+import json
+import logging
+from urllib.parse import parse_qs, urlparse
+from unittest.mock import AsyncMock, MagicMock
+
+import aiohttp
+import pytest
+from yarl import URL
+
+from custom_components.myride.api import MyRideAuthError
+from custom_components.myride.fcps_sso import FcpsSignIn, Outcome, device_profile, new_device_id
+from tests.fakes import (
+    FCPS_AUTHENTICATE,
+    FCPS_LOGOUT,
+    FCPS_SUCCESS,
+    MYRIDE_AUTHORIZE,
+    FakeResponse,
+    ScriptedSession,
+    fcps_code_step,
+    fcps_credentials_step,
+    fcps_device_step,
+    fcps_remember_step,
+    fcps_routes,
+    journey,
+    redirect,
+)
+
+USER = "parent@example.com"
+PASSWORD = "correct-horse-battery"
+CODE = "246810"
+DEVICE_ID = "0123456789abcdef0123456789abcdef01234567"
+
+EXPECTED_PROFILE = {
+    "identifier": DEVICE_ID,
+    "metadata": {
+        "hardware": {
+            "cpuClass": None,
+            "deviceMemory": None,
+            "hardwareConcurrency": 4,
+            "maxTouchPoints": 0,
+            "oscpu": None,
+            "display": {"width": 1920, "height": 1080, "pixelDepth": 24, "angle": 0},
+        },
+        "browser": {
+            "userAgent": "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide",
+            "appName": "Netscape",
+            "appCodeName": "Mozilla",
+            "appVersion": "5.0",
+            "appMinorVersion": None,
+            "buildID": None,
+            "product": "Gecko",
+            "productSub": "20030107",
+            "vendor": "",
+            "vendorSub": "",
+            "browserLanguage": None,
+            "plugins": "",
+        },
+        "platform": {
+            "deviceName": "Home Assistant",
+            "language": "en-US",
+            "platform": "Linux x86_64",
+            "userLanguage": None,
+            "systemLanguage": None,
+            "fonts": "",
+            "timezone": 300,
+        },
+    },
+}
+
+
+def _api():
+    api = MagicMock()
+    api.refresh_token = None
+
+    async def exchange(code, verifier):
+        api.refresh_token = "refresh-new"
+        return ["district-1"]
+
+    api.async_exchange_code = AsyncMock(side_effect=exchange)
+    return api
+
+
+def _client(session):
+    return FcpsSignIn(session, aiohttp.CookieJar())
+
+
+def _inputs(body):
+    """Each callback's type and input values, as POSTed."""
+    return [(cb["type"], [i["value"] for i in cb.get("input", [])]) for cb in body["callbacks"]]
+
+
+def test_device_profile_is_stable_and_names_home_assistant():
+    assert device_profile(DEVICE_ID) == EXPECTED_PROFILE
+
+
+def test_new_device_ids_are_random_hex():
+    first, second = new_device_id(), new_device_id()
+    assert len(first) == 40 and int(first, 16) >= 0
+    assert first != second
+
+
+@pytest.mark.asyncio
+async def test_new_device_asks_for_a_code_then_signs_in_and_remembers_the_device():
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step(), fcps_remember_step(), FCPS_SUCCESS)
+    )
+    jar = aiohttp.CookieJar()
+    client = FcpsSignIn(session, jar)
+    api = _api()
+
+    started = await client.async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert started.outcome is Outcome.CODE_REQUIRED
+    assert started.pending is not None
+    posted = session.posted_json(FCPS_AUTHENTICATE)
+    assert posted[0] == {}
+    assert _inputs(posted[1]) == [("TextOutputCallback", []), ("NameCallback", [USER]), ("PasswordCallback", [PASSWORD])]
+    assert _inputs(posted[2])[0][0] == "DeviceProfileCallback"
+    assert json.loads(_inputs(posted[2])[0][1][0]) == EXPECTED_PROFILE
+    assert len(posted) == 3  # stopped at the code step
+
+    finished = await client.async_submit_code(started.pending, CODE, api)
+
+    assert finished.outcome is Outcome.SIGNED_IN
+    assert finished.districts == ["district-1"]
+    assert finished.refresh_token == "refresh-new"
+    posted = session.posted_json(FCPS_AUTHENTICATE)
+    assert _inputs(posted[3]) == [("NameCallback", [CODE]), ("ConfirmationCallback", [0])]
+    assert _inputs(posted[4]) == [("ChoiceCallback", [1])]  # "Yes, I trust this device"
+
+    # The FCPS session cookie went with the redirects; the code from the callback was exchanged with PKCE.
+    assert jar.filter_cookies(URL("https://aic.fcps.edu/am/oauth2/authorize"))["fcps-session"].value == "sso-token-1"
+    authorize_url = next(u for m, u, kw in session.requests if u.startswith(MYRIDE_AUTHORIZE))
+    query = parse_qs(urlparse(authorize_url).query)
+    assert query["client_id"] == ["4kglamo8q0625b9ppl1bi30os6"]
+    assert query["redirect_uri"] == ["https://fcps.myridek12.tylerapp.com/authentication/login-callback"]
+    code, verifier = api.async_exchange_code.await_args.args
+    assert code == "code-123"
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    assert query["code_challenge"] == [challenge]
+    for method, url, kwargs in session.requests:
+        assert kwargs.get("allow_redirects", False) is False
+
+    # The FCPS session is logged out afterwards.
+    method, url, kwargs = session.requests[-1]
+    assert (method, url) == ("POST", f"{FCPS_LOGOUT}?_action=logout")
+    assert kwargs["headers"]["fcps-session"] == "sso-token-1"
+
+
+@pytest.mark.asyncio
+async def test_remembered_device_signs_in_without_a_code():
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert result.outcome is Outcome.SIGNED_IN
+    assert result.refresh_token == "refresh-new"
+    assert len(session.posted_json(FCPS_AUTHENTICATE)) == 3
+    api.async_exchange_code.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rejected_password_stops_at_once():
+    session = ScriptedSession(
+        {
+            ("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step())
+            + [FakeResponse(status=401, json_data={"code": 401, "reason": "Unauthorized", "message": "Login failure"})],
+        }
+    )
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert result.outcome is Outcome.REJECTED
+    assert len(session.requests) == 2
+    api.async_exchange_code.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "step, expected_detail",
+    [
+        ({"authId": "a", "callbacks": [{"type": "KbaCreateCallback", "output": [], "input": []}]}, "KbaCreateCallback"),
+        (
+            {"authId": "a", "callbacks": [{"type": "NameCallback", "output": [{"name": "prompt", "value": "Favorite color"}], "input": [{"name": "IDToken1", "value": ""}]}]},
+            "NameCallback",
+        ),
+        (
+            {"authId": "a", "callbacks": [{"type": "ChoiceCallback", "output": [{"name": "prompt", "value": "Do you want to be remembered on this device?"}, {"name": "choices", "value": ["Maybe", "Never"]}], "input": [{"name": "IDToken1", "value": 0}]}]},
+            "ChoiceCallback",
+        ),
+        ({"authId": "a"}, "no callbacks"),
+    ],
+)
+async def test_unknown_step_stops_without_guessing(step, expected_detail):
+    session = ScriptedSession({("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step(), step)})
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.UNEXPECTED_STEP
+    assert result.detail == expected_detail
+    assert len(session.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_landing_on_the_fcps_login_page_means_the_session_was_not_accepted():
+    session = ScriptedSession(
+        fcps_routes(
+            fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS,
+            final_hop=redirect("https://sso.fcps.edu/login/?goto=https%3A%2F%2Faic.fcps.edu"),
+        )
+    )
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert result.outcome is Outcome.NOT_ACCEPTED
+    assert not any(urlparse(u).netloc == "sso.fcps.edu" for m, u, kw in session.requests)
+    api.async_exchange_code.assert_not_awaited()
+    assert session.requests[-1][1] == f"{FCPS_LOGOUT}?_action=logout"
+
+
+@pytest.mark.asyncio
+async def test_redirect_to_an_unknown_host_is_not_followed():
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, final_hop=redirect("https://elsewhere.example/x"))
+    )
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.NOT_ACCEPTED
+    assert not any("elsewhere.example" in u for m, u, kw in session.requests)
+
+
+@pytest.mark.asyncio
+async def test_callback_with_another_state_is_not_exchanged():
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, callback_state="someone-elses-state")
+    )
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert result.outcome is Outcome.STATE_MISMATCH
+    api.async_exchange_code.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rejected_my_ride_code_is_reported():
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+    api = _api()
+    api.async_exchange_code = AsyncMock(side_effect=MyRideAuthError("Sign-in was rejected (invalid_grant); sign in again."))
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert result.outcome is Outcome.NOT_ACCEPTED
+
+
+@pytest.mark.asyncio
+async def test_wrong_code_asked_again_can_be_retried():
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step(), fcps_code_step("auth-5"))
+    )
+    client = _client(session)
+    started = await client.async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    result = await client.async_submit_code(started.pending, "000000", _api())
+
+    assert result.outcome is Outcome.CODE_REJECTED
+    assert result.pending is not None
+
+
+@pytest.mark.asyncio
+async def test_code_answered_with_401_needs_a_new_start():
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step())
+    routes[("POST", FCPS_AUTHENTICATE)].append(FakeResponse(status=401, json_data={"code": 401, "message": "Login failure"}))
+    session = ScriptedSession(routes)
+    client = _client(session)
+    started = await client.async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    result = await client.async_submit_code(started.pending, "000000", _api())
+
+    assert result.outcome is Outcome.CODE_REJECTED
+    assert result.pending is None
+
+
+@pytest.mark.asyncio
+async def test_network_error_is_cannot_connect():
+    session = MagicMock()
+    session.post.side_effect = aiohttp.ClientConnectionError("down")
+
+    result = await FcpsSignIn(session, aiohttp.CookieJar()).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.CANNOT_CONNECT
+
+
+@pytest.mark.asyncio
+async def test_no_secrets_in_logs_or_results(caplog):
+    caplog.set_level(logging.DEBUG)
+    secrets_ = [USER, PASSWORD, CODE, DEVICE_ID, "sso-token-1", "code-123", "refresh-new", "auth-1"]
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step(), fcps_remember_step(), FCPS_SUCCESS)
+    )
+    client = _client(session)
+    started = await client.async_start(USER, PASSWORD, DEVICE_ID, _api())
+    finished = await client.async_submit_code(started.pending, CODE, _api())
+    rejected_session = ScriptedSession(
+        {("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step()) + [FakeResponse(status=401, json_data={"message": f"Login failure for {USER}"})]}
+    )
+    rejected = await _client(rejected_session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert finished.outcome is Outcome.SIGNED_IN and rejected.outcome is Outcome.REJECTED
+    shown = caplog.text + repr(started) + repr(finished) + repr(rejected) + finished.detail + rejected.detail
+    for secret in secrets_:
+        assert secret not in shown
