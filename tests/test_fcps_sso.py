@@ -367,16 +367,99 @@ async def test_ordinary_cookie_name_signs_in_and_logs_out(cookie_name):
     }
 
 
+def _am_error(status):
+    """FCPS's error body, which has no journey step and no cookie name."""
+    return FakeResponse(status=status, json_data={"code": status, "reason": "Error", "message": "Error"})
+
+
+# One rule for every AM endpoint: 5xx, 429 and 408 are worth trying again later; any other status
+# but 200 (and 401 on the journey) means this client is out of step with FCPS and stops.
+AM_ERROR_STATUSES = [
+    (401, Outcome.UNEXPECTED_STEP),
+    (400, Outcome.UNEXPECTED_STEP),
+    (403, Outcome.UNEXPECTED_STEP),
+    (404, Outcome.UNEXPECTED_STEP),
+    (302, Outcome.UNEXPECTED_STEP),
+    (408, Outcome.CANNOT_CONNECT),
+    (429, Outcome.CANNOT_CONNECT),
+    (500, Outcome.CANNOT_CONNECT),
+    (503, Outcome.CANNOT_CONNECT),
+]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "status, outcome",
+    "status, outcome, detail",
     [
-        (404, Outcome.UNEXPECTED_STEP),
-        (400, Outcome.UNEXPECTED_STEP),
-        (500, Outcome.CANNOT_CONNECT),
-        (503, Outcome.CANNOT_CONNECT),
+        (401, Outcome.REJECTED, "401"),
+        (400, Outcome.UNEXPECTED_STEP, "authenticate status 400"),
+        (404, Outcome.UNEXPECTED_STEP, "authenticate status 404"),
+        (302, Outcome.UNEXPECTED_STEP, "authenticate status 302"),
+        (408, Outcome.CANNOT_CONNECT, "authenticate status 408"),
+        (429, Outcome.CANNOT_CONNECT, "authenticate status 429"),
+        (500, Outcome.CANNOT_CONNECT, "authenticate status 500"),
+        (503, Outcome.CANNOT_CONNECT, "authenticate status 503"),
     ],
 )
+async def test_journey_error_status_follows_the_am_status_rule(status, outcome, detail):
+    session = ScriptedSession({("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step()) + [_am_error(status)]})
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert (result.outcome, result.detail) == (outcome, detail)
+    assert len(session.requests) == 2
+    api.async_exchange_code.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_journey_error_body_that_is_not_json_still_follows_the_status_rule():
+    class HtmlError(FakeResponse):
+        async def json(self, *args, **kwargs):
+            raise json.JSONDecodeError("Expecting value", "<html>", 0)
+
+    session = ScriptedSession({("POST", FCPS_AUTHENTICATE): [HtmlError(status=404)]})
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert (result.outcome, result.detail) == (Outcome.UNEXPECTED_STEP, "authenticate status 404")
+
+
+@pytest.mark.asyncio
+async def test_journey_answers_200_and_goes_on():
+    session = ScriptedSession({("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step(), fcps_device_step(), fcps_code_step())})
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.CODE_REQUIRED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, outcome, detail",
+    [
+        (401, Outcome.CODE_REJECTED, "401"),
+        (404, Outcome.UNEXPECTED_STEP, "authenticate status 404"),
+        (408, Outcome.CANNOT_CONNECT, "authenticate status 408"),
+        (429, Outcome.CANNOT_CONNECT, "authenticate status 429"),
+        (500, Outcome.CANNOT_CONNECT, "authenticate status 500"),
+        (503, Outcome.CANNOT_CONNECT, "authenticate status 503"),
+    ],
+)
+async def test_code_step_error_status_follows_the_am_status_rule(status, outcome, detail):
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step())
+    routes[("POST", FCPS_AUTHENTICATE)].append(_am_error(status))
+    session = ScriptedSession(routes)
+    client = _client(session)
+    started = await client.async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    result = await client.async_submit_code(started.pending, CODE, _api())
+
+    assert (result.outcome, result.detail) == (outcome, detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, outcome", AM_ERROR_STATUSES)
 async def test_server_info_error_status_stops_cleanly(status, outcome):
     routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
     # FCPS's error body, which has no cookie name.
@@ -449,6 +532,34 @@ async def test_redirect_to_an_unknown_host_is_not_followed():
 
     assert result.outcome is Outcome.NOT_ACCEPTED
     assert not any("elsewhere.example" in u for m, u, kw in session.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, outcome, detail",
+    [
+        # Trouble on the way: tried again later, and said so.
+        (408, Outcome.CANNOT_CONNECT, "aic.fcps.edu status 408"),
+        (429, Outcome.CANNOT_CONNECT, "aic.fcps.edu status 429"),
+        (500, Outcome.CANNOT_CONNECT, "aic.fcps.edu status 500"),
+        (503, Outcome.CANNOT_CONNECT, "aic.fcps.edu status 503"),
+        # Any other answer without a redirect: the session didn't lead to My Ride, as before.
+        (200, Outcome.NOT_ACCEPTED, "no redirect from aic.fcps.edu"),
+        (400, Outcome.NOT_ACCEPTED, "no redirect from aic.fcps.edu"),
+        (404, Outcome.NOT_ACCEPTED, "no redirect from aic.fcps.edu"),
+    ],
+)
+async def test_redirect_hop_error_status(status, outcome, detail):
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, final_hop=_am_error(status))
+    )
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert (result.outcome, result.detail) == (outcome, detail)
+    api.async_exchange_code.assert_not_awaited()
+    assert session.requests[-1][1] == f"{FCPS_LOGOUT}?_action=logout"
 
 
 @pytest.mark.asyncio

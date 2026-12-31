@@ -12,6 +12,12 @@ Each AM endpoint needs its own Accept-API-Version and answers 404 to any other: 
 sessions logout uses resource=3.1, protocol=1.0 (ForgeRock's documented version, not yet confirmed
 against FCPS; a failed logout doesn't change the sign-in's result).
 
+All AM endpoints share one status rule: 200 goes on; 5xx, 429 and 408 are tried again later
+(CANNOT_CONNECT); a 401 on the journey is a rejected password, or code at the code step; any other
+status, such as the 404 a wrong API version gets, stops automatic sign-in (UNEXPECTED_STEP), since
+trying again can't help. The redirect hops are browser endpoints: 5xx, 429 and 408 there are tried
+again later too, and any other answer is judged by its redirect alone.
+
 The client answers only the steps it knows and stops on anything else. It never logs the user
 name, password, codes, session or tokens, or the device identifier.
 """
@@ -64,6 +70,14 @@ _SENT_HEADERS = {
 
 def _usable_cookie_name(name: str) -> bool:
     return bool(_COOKIE_NAME.fullmatch(name)) and name.lower() not in _SENT_HEADERS
+
+
+# Statuses that mean "not now" rather than "not like this": worth trying again later.
+_RETRY_LATER = {408, 429}
+
+
+def _retry_later(status: int) -> bool:
+    return status in _RETRY_LATER or 500 <= status <= 599
 
 
 class Outcome(Enum):
@@ -214,20 +228,32 @@ class FcpsSignIn:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise _Stop(SignInResult(Outcome.CANNOT_CONNECT, type(err).__name__)) from None
 
+    @staticmethod
+    def _check_status(endpoint: str, status: int, on_401: Optional[Outcome] = None) -> None:
+        """The one status rule for FCPS's AM endpoints: 200 goes on; 5xx, 429 and 408 are worth
+        trying again later (CANNOT_CONNECT); a 401 is `on_401` where the endpoint gives it a
+        meaning; anything else means this client is out of step with FCPS (UNEXPECTED_STEP, which
+        stops automatic sign-in until it's set up again)."""
+        if status == 200:
+            return
+        if _retry_later(status):
+            raise _Stop(SignInResult(Outcome.CANNOT_CONNECT, f"{endpoint} status {status}"))
+        if status == 401 and on_401 is not None:
+            raise _Stop(SignInResult(on_401, "401"))
+        raise _Stop(SignInResult(Outcome.UNEXPECTED_STEP, f"{endpoint} status {status}"))
+
     async def _post(self, body: Dict[str, Any]) -> Dict[str, Any]:
         """POST the journey body; return the next one. A 401 is raised as REJECTED."""
         try:
             async with await self._request("post", AUTHENTICATE_URL, json=body, headers=API_HEADERS) as resp:
                 status = resp.status
-                answer = await resp.json(content_type=None)
+                # Only a 200 carries a journey step; an error body is never read.
+                answer = await resp.json(content_type=None) if status == 200 else None
         except _Stop:
             raise
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise _Stop(SignInResult(Outcome.CANNOT_CONNECT, type(err).__name__)) from None
-        if status == 401:
-            raise _Stop(SignInResult(Outcome.REJECTED, "401"))
-        if status != 200:
-            raise _Stop(SignInResult(Outcome.CANNOT_CONNECT, f"status {status}"))
+        self._check_status("authenticate", status, on_401=Outcome.REJECTED)
         if not isinstance(answer, dict):
             raise _Stop(SignInResult(Outcome.UNEXPECTED_STEP, "malformed response"))
         return answer
@@ -321,11 +347,7 @@ class FcpsSignIn:
             async with await self._request("get", SERVERINFO_URL, headers=SERVERINFO_HEADERS) as resp:
                 status = resp.status
                 info = await resp.json(content_type=None) if status == 200 else None
-            if status >= 500:
-                # FCPS is having trouble: worth trying again later.
-                return self._report(SignInResult(Outcome.CANNOT_CONNECT, f"server info status {status}"))
-            if status != 200:
-                return self._report(SignInResult(Outcome.UNEXPECTED_STEP, f"server info status {status}"))
+            self._check_status("server info", status)
             cookie_name = info.get("cookieName") if isinstance(info, dict) else None
             if not isinstance(cookie_name, str) or not cookie_name:
                 return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "server info without a cookie name"))
@@ -351,7 +373,13 @@ class FcpsSignIn:
         url = build_authorize_url(state, challenge, SITE)
         for _ in range(MAX_REDIRECTS):
             async with await self._request("get", url, allow_redirects=False) as resp:
+                status = resp.status
                 location = resp.headers.get("Location")
+            if _retry_later(status):
+                # Trouble on the way, as on the AM endpoints: tried again later, and said so.
+                return self._report(SignInResult(Outcome.CANNOT_CONNECT, f"{urlparse(url).netloc} status {status}"))
+            # Any other answer is judged by its redirect alone: these are browser endpoints, and an
+            # answer that leads nowhere means the session didn't lead to My Ride (NOT_ACCEPTED).
             if not location:
                 return self._report(SignInResult(Outcome.NOT_ACCEPTED, f"no redirect from {urlparse(url).netloc}"))
             url = urljoin(url, location)

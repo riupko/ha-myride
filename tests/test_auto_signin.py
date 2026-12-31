@@ -245,12 +245,37 @@ async def test_rejected_password_is_not_tried_again_until_fixed():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "status, repair, blocked",
-    [(503, "auto_signin_cannot_connect", None), (404, "auto_signin_unexpected", "unexpected_step")],
+    [
+        (503, "auto_signin_cannot_connect", None),
+        (429, "auto_signin_cannot_connect", None),
+        (408, "auto_signin_cannot_connect", None),
+        (404, "auto_signin_unexpected", "unexpected_step"),
+        (403, "auto_signin_unexpected", "unexpected_step"),
+    ],
 )
 async def test_server_info_error_status_is_retried_only_when_transient(status, repair, blocked):
     routes = _remembered()
     routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=status, json_data={"code": status})]
     h = Harness(routes)
+
+    await h.update(IN_WINDOW)
+
+    assert h.issues()["auto_signin_entry-1"]["translation_key"] == repair
+    assert h.entry.data.get("fcps_signin_blocked") == blocked
+    h.api.async_exchange_code.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, repair, blocked",
+    [
+        (429, "auto_signin_cannot_connect", None),
+        (503, "auto_signin_cannot_connect", None),
+        (404, "auto_signin_unexpected", "unexpected_step"),
+    ],
+)
+async def test_journey_error_status_is_retried_only_when_transient(status, repair, blocked):
+    h = Harness({("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step()) + [FakeResponse(status=status, json_data={"code": status})]})
 
     await h.update(IN_WINDOW)
 
