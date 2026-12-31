@@ -235,6 +235,35 @@ async def test_code_that_ends_the_sign_in_starts_over(mock_api_class):
 
 
 @pytest.mark.asyncio
+async def test_code_without_a_sign_in_in_progress_starts_over():
+    # E.g. the flow lost its sign-in (a restart): the code can't go anywhere, so ask to sign in again.
+    flow, _ = _flow(BASE_DATA)
+
+    result = await flow.async_step_code({"code": "246810"})
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "credentials"
+    assert result["errors"] == {"base": "code_expired"}
+    flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+@patch("custom_components.myride.config_flow.MyRideAPI")
+async def test_code_form_shown_again_while_a_sign_in_is_in_progress(mock_api_class):
+    _exchange_api(mock_api_class)
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step()))
+    flow, _ = _flow(BASE_DATA)
+    create, device, ir = _patched(session)
+
+    with create, device, ir:
+        await flow.async_step_credentials({"username": USER, "password": PASSWORD})
+        result = await flow.async_step_code()
+
+    assert (result["type"], result["step_id"], result["errors"]) == ("form", "code", {})
+    assert not session.detached
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "routes, error",
     [

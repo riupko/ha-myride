@@ -275,7 +275,11 @@ class MyRideOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_code(self, user_input: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Take the code from the authenticator app; FCPS then remembers this Home Assistant."""
-        if user_input is None or self._client is None or self._pending is None:
+        if self._client is None or self._pending is None:
+            # The sign-in in progress is gone (e.g. after a restart): the code can't be sent, so start over.
+            self._release()
+            return self._show_credentials_form({"base": "code_expired"})
+        if user_input is None:
             return self._show_code_form({})
         result = await self._client.async_submit_code(self._pending, user_input[CONF_CODE], self._api)
         if result.outcome is Outcome.CODE_REJECTED:
