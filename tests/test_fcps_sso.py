@@ -147,8 +147,10 @@ async def test_new_device_asks_for_a_code_then_signs_in_and_remembers_the_device
     assert code == "code-123"
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     assert query["code_challenge"] == [challenge]
+    # No request follows a redirect on its own (aiohttp's default would): not the journey, server
+    # info or the logout, which carry credentials or the session, nor the redirect hops.
     for method, url, kwargs in session.requests:
-        assert kwargs.get("allow_redirects", False) is False
+        assert kwargs.get("allow_redirects") is False, (method, url)
 
     # The FCPS session is logged out afterwards.
     method, url, kwargs = session.requests[-1]
@@ -383,7 +385,6 @@ AM_ERROR_STATUSES = [
     (400, Outcome.UNEXPECTED_STEP),
     (403, Outcome.UNEXPECTED_STEP),
     (404, Outcome.UNEXPECTED_STEP),
-    (302, Outcome.UNEXPECTED_STEP),
     (408, Outcome.CANNOT_CONNECT),
     (429, Outcome.CANNOT_CONNECT),
     (500, Outcome.CANNOT_CONNECT),
@@ -398,7 +399,6 @@ AM_ERROR_STATUSES = [
         (401, Outcome.REJECTED, "401"),
         (400, Outcome.UNEXPECTED_STEP, "authenticate status 400"),
         (404, Outcome.UNEXPECTED_STEP, "authenticate status 404"),
-        (302, Outcome.UNEXPECTED_STEP, "authenticate status 302"),
         (408, Outcome.CANNOT_CONNECT, "authenticate status 408"),
         (429, Outcome.CANNOT_CONNECT, "authenticate status 429"),
         (500, Outcome.CANNOT_CONNECT, "authenticate status 500"),
@@ -479,6 +479,109 @@ async def test_server_info_error_status_stops_cleanly(status, outcome):
     api.async_exchange_code.assert_not_awaited()
     # No redirects follow, and with no cookie name there's no logout to send.
     assert [(m, u.split("?")[0]) for m, u, kw in session.requests][-1] == ("GET", FCPS_SERVERINFO)
+
+
+EVIL = "https://evil.example/collect"
+
+
+def _am_redirect(status):
+    """A redirect off the allow-list, as an AM endpoint (or something in front of it) might send."""
+    return FakeResponse(status=status, headers={"Location": EVIL})
+
+
+def _evil_routes():
+    """Answers at the redirect target, so a client that follows it gets somewhere."""
+    page = FakeResponse(status=200, json_data={}, text_data="<html></html>")
+    return {("POST", EVIL): [page], ("GET", EVIL): [page]}
+
+
+def _went_to_evil(session):
+    return [(m, u) for m, u, kw in session.requests if urlparse(u).netloc == "evil.example"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_journey_redirect_is_not_followed(status):
+    """The journey POST carries the user name and password: a 307 or 308 would send them again to
+    the Location host. A redirect stops automatic sign-in like any other unexpected status."""
+    session = ScriptedSession(
+        {("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step()) + [_am_redirect(status)], **_evil_routes()}
+    )
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert _went_to_evil(session) == []
+    assert (result.outcome, result.detail) == (Outcome.UNEXPECTED_STEP, f"authenticate status {status}")
+    assert all(kw.get("allow_redirects") is False for m, u, kw in session.requests)
+    api.async_exchange_code.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_code_step_redirect_is_not_followed(status):
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step())
+    routes[("POST", FCPS_AUTHENTICATE)].append(_am_redirect(status))
+    session = ScriptedSession({**routes, **_evil_routes()})
+    client = _client(session)
+    started = await client.async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    result = await client.async_submit_code(started.pending, CODE, _api())
+
+    assert _went_to_evil(session) == []
+    assert (result.outcome, result.detail) == (Outcome.UNEXPECTED_STEP, f"authenticate status {status}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_server_info_redirect_is_not_followed(status):
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+    routes[("GET", FCPS_SERVERINFO)] = [_am_redirect(status)]
+    session = ScriptedSession({**routes, **_evil_routes()})
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert _went_to_evil(session) == []
+    assert (result.outcome, result.detail) == (Outcome.UNEXPECTED_STEP, f"server info status {status}")
+    assert all(kw.get("allow_redirects") is False for m, u, kw in session.requests)
+    api.async_exchange_code.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_logout_redirect_is_not_followed(status):
+    """The logout carries the FCPS session as a header; a redirect doesn't take it elsewhere, and
+    the sign-in's result stands."""
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+    routes[("POST", FCPS_LOGOUT)] = [_am_redirect(status)]
+    session = ScriptedSession({**routes, **_evil_routes()})
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert _went_to_evil(session) == []
+    assert result.outcome is Outcome.SIGNED_IN
+    assert all(kw.get("allow_redirects") is False for m, u, kw in session.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, method, body_sent_again",
+    [(301, "GET", False), (302, "GET", False), (303, "GET", False), (307, "POST", True), (308, "POST", True)],
+)
+async def test_fake_session_follows_redirects_like_aiohttp_unless_told_not_to(status, method, body_sent_again):
+    session = ScriptedSession({("POST", FCPS_AUTHENTICATE): [_am_redirect(status)], **_evil_routes()})
+
+    session.post(FCPS_AUTHENTICATE, json={"secret": "x"})
+
+    (followed,) = session.requests[1:]
+    assert followed[:2] == (method, EVIL)
+    assert ("json" in followed[2]) is body_sent_again
+
+    session = ScriptedSession({("POST", FCPS_AUTHENTICATE): [_am_redirect(status)]})
+    response = session.post(FCPS_AUTHENTICATE, json={"secret": "x"}, allow_redirects=False)
+    assert response.status == status
+    assert len(session.requests) == 1
 
 
 def _sent_cookie(session, url):

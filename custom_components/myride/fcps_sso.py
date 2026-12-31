@@ -20,7 +20,9 @@ That session is never logged or stored, and the client logs at INFO that it ende
 All AM endpoints share one status rule: 200 goes on; 5xx, 429 and 408 are tried again later
 (CANNOT_CONNECT); a 401 on the journey is a rejected password, or code at the code step; any other
 status, such as the 404 a wrong API version gets, stops automatic sign-in (UNEXPECTED_STEP), since
-trying again can't help. The redirect hops are browser endpoints: 5xx, 429 and 408 there are tried
+trying again can't help. That includes any redirect: no request follows one on its own (aiohttp
+would, to any host, and a 307 or 308 would send the journey's password again), so a 3xx from an AM
+endpoint is just another unexpected status. The redirect hops are browser endpoints: 5xx, 429 and 408 there are tried
 again later too, and any other answer is judged by its redirect alone.
 
 The client answers only the steps it knows and stops on anything else. It never logs the user
@@ -250,7 +252,9 @@ class FcpsSignIn:
     async def _post(self, body: Dict[str, Any]) -> Dict[str, Any]:
         """POST the journey body; return the next one. A 401 is raised as REJECTED."""
         try:
-            async with await self._request("post", AUTHENTICATE_URL, json=body, headers=API_HEADERS) as resp:
+            async with await self._request(
+                "post", AUTHENTICATE_URL, json=body, headers=API_HEADERS, allow_redirects=False
+            ) as resp:
                 status = resp.status
                 # Only a 200 carries a journey step; an error body is never read.
                 answer = await resp.json(content_type=None) if status == 200 else None
@@ -349,7 +353,9 @@ class FcpsSignIn:
         """Use the FCPS session to get a My Ride code, exchange it, and log the session out."""
         cookie_name = None
         try:
-            async with await self._request("get", SERVERINFO_URL, headers=SERVERINFO_HEADERS) as resp:
+            async with await self._request(
+                "get", SERVERINFO_URL, headers=SERVERINFO_HEADERS, allow_redirects=False
+            ) as resp:
                 status = resp.status
                 info = await resp.json(content_type=None) if status == 200 else None
             self._check_status("server info", status)
@@ -417,7 +423,9 @@ class FcpsSignIn:
 
     async def _logout(self, cookie_name: str, token_id: str) -> None:
         try:
-            async with await self._request("post", LOGOUT_URL, headers={**LOGOUT_HEADERS, cookie_name: token_id}) as resp:
+            async with await self._request(
+                "post", LOGOUT_URL, headers={**LOGOUT_HEADERS, cookie_name: token_id}, allow_redirects=False
+            ) as resp:
                 _LOGGER.debug("FCPS session logged out: %s", resp.status)
         except Exception as err:  # pylint: disable=broad-except
             # Best effort: the sign-in's result stands whatever happens here.

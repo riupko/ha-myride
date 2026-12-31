@@ -2,7 +2,7 @@
 import copy
 from http.cookies import SimpleCookie
 from unittest.mock import MagicMock
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
 import jwt
@@ -61,7 +61,15 @@ class ScriptedSession:
     Like aiohttp, it keeps cookies in `cookie_jar`: each request carries the jar's cookies for its
     URL as a `Cookie` header (recorded, and seen by callable responses), and a response's
     `set_cookies` go into the jar for the request's URL.
+
+    Like aiohttp, it follows a redirect (301, 302, 303, 307, 308 with a Location) unless the
+    request passes `allow_redirects=False`, to any host and with no allow-list: 307 and 308 send
+    the same method and body again, 303 (and 301 or 302 after a POST) a GET without the body. Each
+    hop is recorded as its own request.
     """
+
+    REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+    MAX_REDIRECTS = 10  # aiohttp's default
 
     def __init__(self, routes):
         self.routes = {key: list(value) for key, value in routes.items()}
@@ -93,11 +101,26 @@ class ScriptedSession:
             self.cookie_jar.update_cookies(response.set_cookies, response_url=URL(url))
         return response
 
+    def _send(self, method, url, kwargs):
+        response = self._answer(method, url, kwargs)
+        if kwargs.get("allow_redirects", True) is False:
+            return response
+        for _ in range(self.MAX_REDIRECTS):
+            location = (getattr(response, "headers", None) or {}).get("Location")
+            if response.status not in self.REDIRECT_STATUSES or not location:
+                return response
+            if response.status == 303 or (response.status in (301, 302) and method == "POST"):
+                method = "GET"
+                kwargs = {k: v for k, v in kwargs.items() if k not in ("json", "data")}
+            url = urljoin(url, location)
+            response = self._answer(method, url, kwargs)
+        raise AssertionError(f"too many redirects, last to {url}")
+
     def post(self, url, **kwargs):
-        return self._answer("POST", url, kwargs)
+        return self._send("POST", url, kwargs)
 
     def get(self, url, **kwargs):
-        return self._answer("GET", url, kwargs)
+        return self._send("GET", url, kwargs)
 
     def detach(self):
         self.detached = True
