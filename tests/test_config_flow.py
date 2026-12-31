@@ -322,6 +322,38 @@ async def test_reauth_replaces_password_entry(mock_api_class):
 
 @pytest.mark.asyncio
 @patch("custom_components.myride.config_flow.MyRideAPI")
+async def test_reauth_keeps_automatic_sign_in(mock_api_class):
+    """Signing in by hand (the fallback) keeps the automatic sign-in settings, including a stop."""
+    mock_api(mock_api_class, districts=["district-1"], refresh_token="new-refresh-token")
+    flow = create_flow()
+    flow.reauth_entry = MagicMock()
+    flow.reauth_entry.data = {
+        "district_id": "district-1",
+        "districts": ["district-1"],
+        "refresh_token": "expired-refresh-token",
+        CONF_SIGNIN_SITE: "fcps",
+        "fcps_username": "parent@example.com",
+        "fcps_password": "correct-horse-battery",
+        "fcps_device_id": "0123456789abcdef0123456789abcdef01234567",
+        "fcps_signin_blocked": "rejected",
+    }
+
+    await flow.async_step_reauth(flow.reauth_entry.data)
+    result = await flow.async_step_reauth_confirm(callback_for(flow))
+
+    assert result["data"] == {
+        "district_id": "district-1",
+        "districts": ["district-1"],
+        "refresh_token": "new-refresh-token",
+        CONF_SIGNIN_SITE: "fcps",
+        "fcps_username": "parent@example.com",
+        "fcps_password": "correct-horse-battery",
+        "fcps_device_id": "0123456789abcdef0123456789abcdef01234567",
+        "fcps_signin_blocked": "rejected",
+    }
+
+@pytest.mark.asyncio
+@patch("custom_components.myride.config_flow.MyRideAPI")
 async def test_reauth_error_stays_on_form(mock_api_class):
     mock_api(mock_api_class, side_effect=MyRideAuthError("invalid_grant"))
     flow = create_flow()

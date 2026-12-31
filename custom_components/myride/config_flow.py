@@ -212,8 +212,10 @@ class MyRideConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 district_id = entry.data.get(CONF_DISTRICT_ID)
                 if district_id not in districts:
                     district_id = districts[0]
-                # Replaces the data, which also drops the username/password of entries made before 0.3.0.
-                return self.async_update_reload_and_abort(entry, data=self._entry_data(district_id))
+                # Replaces the data, which also drops the username/password of entries made before 0.3.0,
+                # but keeps the automatic sign-in settings (FCPS).
+                kept = {key: entry.data[key] for key in AUTO_SIGNIN_KEYS if key in entry.data}
+                return self.async_update_reload_and_abort(entry, data={**self._entry_data(district_id), **kept})
 
         return self._show_sign_in_form("reauth_confirm", errors)
 
