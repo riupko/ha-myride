@@ -59,6 +59,11 @@ To set it up, go to **Settings** -> **Devices & Services** -> **My Ride K-12** -
 
 * **What's stored:** your FCPS user name and password, and a random device ID, in the config entry (Home Assistant's `.storage`, in plain text, so also in your backups). Turning automatic sign-in off removes them. No authenticator secret is stored; the code is entered by you, once. **Download diagnostics** on the entry hides them, along with the refresh token and district.
 * **Your FCPS account** lists Home Assistant as a trusted device named "Home Assistant". If you remove it there, automatic sign-in stops until you set it up again with a new code.
+* **The risk, before you turn it on:** the stored password plus the device ID is a complete FCPS sign-in that **skips your authenticator code**. The rest of the device profile is the same for everyone and is in this repository's code. Anyone with a copy of your Home Assistant config folder or an unencrypted backup could sign in to your whole FCPS account (not just My Ride) as your trusted device, until you change the password or remove the device. This is how Home Assistant integrations usually store credentials, since Home Assistant has no secret store, but here it also gets around two-factor sign-in. To reduce the risk:
+  * Keep Home Assistant on your own network, not exposed to the internet, and keep your backups encrypted (the default in recent versions). Don't share or upload `.storage` or an unencrypted backup.
+  * Use a password for FCPS that you don't use anywhere else.
+  * If a copy may have leaked, remove "Home Assistant" from your FCPS trusted devices and change your FCPS password, then set up automatic sign-in again.
+  * If that's more risk than you want, leave it off and sign in by hand when Home Assistant asks, every 5 days.
 * **If it fails** (for example, after you change your FCPS password), Home Assistant shows a repair, **Automatic sign-in needs attention**, saying why, and you sign in by hand as before. It tries at most once an hour, and doesn't retry a rejected password until you fix it in **Configure**.
 
 ### Upgrading from 0.2.x
