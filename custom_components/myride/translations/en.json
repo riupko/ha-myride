@@ -82,6 +82,26 @@
     }
   },
   "issues": {
+    "auto_signin_rejected": {
+      "title": "Automatic sign-in needs attention",
+      "description": "FCPS didn't accept the saved user name and password, so Home Assistant stopped signing in for you. If you changed your FCPS password, enter the new one in **Settings › Devices & services › My Ride K-12 › Configure**.\n\nUntil then, sign in by hand when Home Assistant asks."
+    },
+    "auto_signin_code_required": {
+      "title": "Automatic sign-in needs attention",
+      "description": "FCPS asked for the code from your authenticator app, so it no longer remembers Home Assistant (for example, after you removed it from your trusted devices). Home Assistant stopped signing in for you. To set it up again, go to **Settings › Devices & services › My Ride K-12 › Configure** and enter a new code.\n\nUntil then, sign in by hand when Home Assistant asks."
+    },
+    "auto_signin_unexpected": {
+      "title": "Automatic sign-in needs attention",
+      "description": "FCPS asked for something Home Assistant can't answer, so Home Assistant stopped signing in for you. Sign in once on the FCPS website to check your account, then set up automatic sign-in again in **Settings › Devices & services › My Ride K-12 › Configure**.\n\nUntil then, sign in by hand when Home Assistant asks."
+    },
+    "auto_signin_not_accepted": {
+      "title": "Automatic sign-in needs attention",
+      "description": "FCPS signed Home Assistant in, but My Ride didn't accept the sign-in. Home Assistant tries again in an hour.\n\nIf it keeps failing, sign in by hand when Home Assistant asks."
+    },
+    "auto_signin_cannot_connect": {
+      "title": "Automatic sign-in needs attention",
+      "description": "Home Assistant couldn't reach FCPS or My Ride to sign in for you. It tries again in an hour.\n\nIf it keeps failing, sign in by hand when Home Assistant asks."
+    },
     "signin_expiring": {
       "title": "My Ride K-12 sign-in expires {expires}",
       "fix_flow": {

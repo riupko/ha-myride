@@ -1,0 +1,298 @@
+"""Automatic FCPS sign-in in the coordinator: renew the sign-in before it expires or once it's
+rejected, fall back to the manual sign-in with a repair when that fails, and don't hammer FCPS."""
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import homeassistant.util.dt as dt_util
+
+from custom_components.myride import MyRideDataUpdateCoordinator, async_setup_entry
+from custom_components.myride.api import MyRideAPIError, MyRideAuthError
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from tests.fakes import (
+    FCPS_AUTHENTICATE,
+    FCPS_SUCCESS,
+    FakeResponse,
+    ScriptedSession,
+    fcps_code_step,
+    fcps_credentials_step,
+    fcps_device_step,
+    fcps_routes,
+    journey,
+)
+
+UTC = timezone.utc
+USER = "parent@example.com"
+PASSWORD = "correct-horse-battery"
+DEVICE_ID = "0123456789abcdef0123456789abcdef01234567"
+BASE_DATA = {"district_id": "district-1", "refresh_token": "refresh-old", "signin_site": "fcps"}
+AUTO_DATA = {**BASE_DATA, "fcps_username": USER, "fcps_password": PASSWORD, "fcps_device_id": DEVICE_ID}
+EXPIRES = datetime(2026, 12, 25, 2, 32, tzinfo=UTC)
+IN_WINDOW = datetime(2026, 12, 24, 18, 0, tzinfo=UTC)
+BEFORE_WINDOW = datetime(2026, 12, 24, 14, 0, tzinfo=UTC)
+
+
+class Clock:
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def _entry(data=AUTO_DATA):
+    entry = MagicMock()
+    entry.entry_id = "entry-1"
+    entry.data = dict(data)
+    return entry
+
+
+def _hass():
+    hass = MagicMock()
+    # Like Home Assistant, updating the entry replaces its data.
+    hass.config_entries.async_update_entry.side_effect = lambda entry, data: setattr(entry, "data", data)
+    return hass
+
+
+def _api():
+    api = MagicMock()
+    api.async_get_students = AsyncMock(return_value=[])
+    api.async_get_buses = AsyncMock(return_value=[])
+    api.async_refresh = AsyncMock()
+    api.signin_expires_at = EXPIRES
+    api.refresh_token = "refresh-old"
+
+    async def exchange(code, verifier):
+        api.refresh_token = "refresh-new"
+        api.signin_expires_at = EXPIRES + timedelta(days=5)
+        return ["district-1"]
+
+    api.async_exchange_code = AsyncMock(side_effect=exchange)
+    return api
+
+
+def _remembered():
+    return fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+
+
+def _rejected():
+    return {("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step()) + [FakeResponse(status=401, json_data={"code": 401})]}
+
+
+def _unreachable():
+    return {("POST", FCPS_AUTHENTICATE): [FakeResponse(status=503, json_data={})]}
+
+
+class Harness:
+    """A coordinator for an FCPS entry whose sign-in sessions answer with the given routes."""
+
+    def __init__(self, *route_sets, data=AUTO_DATA, api=None):
+        self.hass = _hass()
+        self.entry = _entry(data)
+        self.api = api or _api()
+        self.clock = Clock()
+        self.sessions = [ScriptedSession(routes) for routes in route_sets]
+        self.used = []
+        self.coordinator = MyRideDataUpdateCoordinator(self.hass, self.api, self.entry, clock=self.clock)
+
+    def _session(self, *args, **kwargs):
+        session = self.sessions.pop(0)
+        self.used.append(session)
+        return session
+
+    async def update(self, now=IN_WINDOW):
+        dt_util.set_default_time_zone(UTC)
+        try:
+            with patch("homeassistant.util.dt.now", return_value=now), patch(
+                "custom_components.myride.ir"
+            ) as ir, patch("custom_components.myride.async_create_clientsession", side_effect=self._session):
+                ir.IssueSeverity.WARNING = "warning"
+                self.ir = ir
+                return await self.coordinator._async_update_data()
+        finally:
+            dt_util.set_default_time_zone(None)
+
+    def issues(self):
+        return {c.args[2]: c.kwargs for c in self.ir.async_create_issue.call_args_list}
+
+    def deleted(self):
+        return [c.args[2] for c in self.ir.async_delete_issue.call_args_list]
+
+
+@pytest.mark.asyncio
+async def test_renews_the_sign_in_inside_the_warning_window():
+    h = Harness(_remembered())
+
+    await h.update(IN_WINDOW)
+
+    assert h.entry.data == {**AUTO_DATA, "refresh_token": "refresh-new"}
+    assert h.issues() == {}
+    assert "auto_signin_entry-1" in h.deleted()
+    assert "signin_expiring_entry-1" in h.deleted()
+    assert h.used[0].detached
+
+
+@pytest.mark.asyncio
+async def test_does_nothing_before_the_window():
+    h = Harness(_remembered())
+
+    await h.update(BEFORE_WINDOW)
+
+    assert h.used == []
+    assert h.entry.data == AUTO_DATA
+    # A repair left from a failure that retrying could fix goes once there's a good sign-in.
+    assert "auto_signin_entry-1" in h.deleted()
+
+
+@pytest.mark.asyncio
+async def test_stopped_automatic_sign_in_keeps_its_repair():
+    h = Harness(data={**AUTO_DATA, "fcps_signin_blocked": "rejected"})
+
+    await h.update(BEFORE_WINDOW)
+
+    assert "auto_signin_entry-1" not in h.deleted()
+
+
+@pytest.mark.asyncio
+async def test_renews_when_the_refresh_token_is_rejected():
+    api = _api()
+    api.async_get_students = AsyncMock(side_effect=[MyRideAPIError("401"), [{"StudentId": 1, "RunInfo": []}]])
+    api.async_refresh = AsyncMock(side_effect=MyRideAuthError("Sign-in was rejected (invalid_grant); sign in again."))
+    h = Harness(_remembered(), api=api)
+
+    data = await h.update(BEFORE_WINDOW)
+
+    assert data["students"] == [{"StudentId": 1, "RunInfo": []}]
+    assert h.entry.data["refresh_token"] == "refresh-new"
+
+
+@pytest.mark.asyncio
+async def test_without_automatic_sign_in_a_rejected_refresh_still_asks_to_sign_in():
+    api = _api()
+    api.async_get_students = AsyncMock(side_effect=MyRideAPIError("401"))
+    api.async_refresh = AsyncMock(side_effect=MyRideAuthError("invalid_grant"))
+    h = Harness(data=BASE_DATA, api=api)
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await h.update(BEFORE_WINDOW)
+
+    assert h.used == []
+
+
+@pytest.mark.asyncio
+async def test_failure_in_the_window_keeps_the_warning_and_raises_a_repair():
+    h = Harness(fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step()))
+
+    await h.update(IN_WINDOW)
+
+    issues = h.issues()
+    assert issues["signin_expiring_entry-1"]["translation_key"] == "signin_expiring"
+    assert issues["auto_signin_entry-1"] == {
+        "is_fixable": False,
+        "is_persistent": False,
+        "severity": "warning",
+        "translation_key": "auto_signin_code_required",
+    }
+    assert h.entry.data == {**AUTO_DATA, "fcps_signin_blocked": "code_required"}
+
+
+@pytest.mark.asyncio
+async def test_failure_after_a_rejected_refresh_falls_back_to_reauth():
+    api = _api()
+    api.async_get_students = AsyncMock(side_effect=MyRideAPIError("401"))
+    api.async_refresh = AsyncMock(side_effect=MyRideAuthError("invalid_grant"))
+    h = Harness(_unreachable(), api=api)
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await h.update(BEFORE_WINDOW)
+
+    assert h.issues()["auto_signin_entry-1"]["translation_key"] == "auto_signin_cannot_connect"
+    assert h.entry.data == AUTO_DATA  # a network failure is tried again later
+
+
+@pytest.mark.asyncio
+async def test_attempts_at_most_once_an_hour():
+    h = Harness(_unreachable(), _unreachable())
+
+    await h.update(IN_WINDOW)
+    h.clock.now += 3599
+    await h.update(IN_WINDOW)
+    assert len(h.used) == 1
+
+    h.clock.now += 1
+    await h.update(IN_WINDOW)
+    assert len(h.used) == 2
+
+
+@pytest.mark.asyncio
+async def test_rejected_password_is_not_tried_again_until_fixed():
+    h = Harness(_rejected())
+
+    await h.update(IN_WINDOW)
+    assert h.issues()["auto_signin_entry-1"]["translation_key"] == "auto_signin_rejected"
+    assert h.entry.data["fcps_signin_blocked"] == "rejected"
+
+    h.clock.now += 7200
+    await h.update(IN_WINDOW)
+    assert len(h.used) == 1
+    # The manual-sign-in warning still shows.
+    assert h.issues()["signin_expiring_entry-1"]["translation_key"] == "signin_expiring"
+
+
+@pytest.mark.asyncio
+async def test_rejected_my_ride_code_raises_the_not_accepted_repair():
+    h = Harness(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, callback_state="other"))
+
+    await h.update(IN_WINDOW)
+
+    assert h.issues()["auto_signin_entry-1"]["translation_key"] == "auto_signin_not_accepted"
+
+
+@pytest.mark.asyncio
+async def test_no_secrets_in_logs(caplog):
+    caplog.set_level(logging.DEBUG)
+    ok = Harness(_remembered())
+    await ok.update(IN_WINDOW)
+    rejected = Harness(_rejected())
+    await rejected.update(IN_WINDOW)
+
+    for secret in (USER, PASSWORD, DEVICE_ID, "sso-token-1", "code-123", "refresh-new", "refresh-old"):
+        assert secret not in caplog.text
+    for call in rejected.ir.async_create_issue.call_args_list:
+        assert PASSWORD not in repr(call) and USER not in repr(call)
+
+
+@pytest.mark.asyncio
+async def test_live_updates_go_on_after_an_automatic_sign_in():
+    api = MagicMock()
+    api.district_id = "district-1"
+    api._get_session = AsyncMock(return_value=MagicMock())
+    api._async_ensure_fresh_token = AsyncMock(side_effect=[MyRideAuthError("invalid_grant"), asyncio.CancelledError])
+    entry = _entry()
+    coordinator = MyRideDataUpdateCoordinator(_hass(), api, entry)
+    coordinator.async_try_auto_sign_in = AsyncMock(return_value=True)
+
+    await coordinator._async_run_signalr()
+
+    entry.async_start_reauth.assert_not_called()
+    assert api._async_ensure_fresh_token.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_setup_signs_in_automatically_when_the_stored_sign_in_has_expired():
+    entry = _entry()
+    hass = _hass()
+    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=True)
+    hass.async_create_background_task.side_effect = lambda coro, name: coro.close()
+    api = _api()
+    api.async_refresh = AsyncMock(side_effect=MyRideAuthError("invalid_grant"))
+    session = ScriptedSession(_remembered())
+
+    with patch("custom_components.myride.MyRideAPI", return_value=api), patch(
+        "custom_components.myride.async_create_clientsession", return_value=session
+    ), patch("custom_components.myride.ir"):
+        assert await async_setup_entry(hass, entry) is True
+
+    assert entry.data["refresh_token"] == "refresh-new"

@@ -1,10 +1,11 @@
 """The My Ride K-12 integration."""
 import logging
 import asyncio
+import time
 import aiohttp
 import json
 from datetime import timedelta, datetime
-from typing import Callable, Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional, Tuple
 from urllib.parse import quote
 
 from homeassistant.config_entries import ConfigEntry
@@ -12,15 +13,20 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession, async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 import homeassistant.util.dt as dt_util
 
 from .const import (
     DOMAIN,
     CONF_DISTRICT_ID,
+    CONF_FCPS_BLOCKED,
+    CONF_FCPS_DEVICE_ID,
+    CONF_FCPS_PASSWORD,
+    CONF_FCPS_USERNAME,
     CONF_REFRESH_TOKEN,
     CONF_SIGNIN_SITE,
+    auto_signin_issue_id,
     DEFAULT_POLL_INTERVAL_ACTIVE,
     DEFAULT_POLL_INTERVAL_PASSIVE,
     STOP_ARRIVAL_RADIUS_METERS,
@@ -33,6 +39,7 @@ from .const import (
     get_time_suffix,
 )
 from .api import MyRideAPI, MyRideAuthError, MyRideAPIError
+from .fcps_sso import SITE as FCPS_SITE, FcpsSignIn, Outcome, SignInResult
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +48,20 @@ PLATFORMS = [Platform.SENSOR, Platform.DEVICE_TRACKER]
 
 # Raise the "sign-in expires soon" repair this long before the sign-in expires.
 SIGNIN_WARNING = timedelta(hours=12)
+# Automatic sign-in: at most one attempt per this many seconds, so a broken setup doesn't hammer FCPS.
+AUTO_SIGNIN_INTERVAL = 3600
+# Failures that retrying can't fix: automatic sign-in stops until the user sets it up again.
+AUTO_SIGNIN_BLOCKING = (Outcome.REJECTED, Outcome.CODE_REQUIRED, Outcome.CODE_REJECTED, Outcome.UNEXPECTED_STEP)
+# The "automatic sign-in needs attention" repair's text for each failure.
+AUTO_SIGNIN_ISSUES = {
+    Outcome.REJECTED: "auto_signin_rejected",
+    Outcome.CODE_REQUIRED: "auto_signin_code_required",
+    Outcome.CODE_REJECTED: "auto_signin_code_required",
+    Outcome.UNEXPECTED_STEP: "auto_signin_unexpected",
+    Outcome.NOT_ACCEPTED: "auto_signin_not_accepted",
+    Outcome.STATE_MISMATCH: "auto_signin_not_accepted",
+    Outcome.CANNOT_CONNECT: "auto_signin_cannot_connect",
+}
 
 
 def _async_migrate_entity_ids(hass: HomeAssistant, entry: ConfigEntry, students: list) -> None:
@@ -167,15 +188,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         site=entry.data.get(CONF_SIGNIN_SITE),
     )
 
-    # Get an access token on startup
+    coordinator = MyRideDataUpdateCoordinator(hass, api, entry)
+
+    # Get an access token on startup; if the sign-in has expired, try automatic sign-in (FCPS).
     try:
-        await api.async_refresh()
+        try:
+            await api.async_refresh()
+        except MyRideAuthError:
+            if not await coordinator.async_try_auto_sign_in():
+                raise
     except MyRideAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except MyRideAPIError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
-    coordinator = MyRideDataUpdateCoordinator(hass, api, entry)
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
@@ -203,7 +229,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
     """Coordinator to manage My Ride K-12 data updates."""
 
-    def __init__(self, hass: HomeAssistant, api: MyRideAPI, entry: Optional[ConfigEntry] = None) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: MyRideAPI,
+        entry: Optional[ConfigEntry] = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         """Initialize coordinator."""
         super().__init__(
             hass,
@@ -222,6 +254,11 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         self._last_date: str = dt_util.now().date().isoformat()
         self.signalr_connected = False
         self._signalr_task: Optional[asyncio.Task] = None
+        self._clock = clock
+        self._auto_signin_lock = asyncio.Lock()
+        # When automatic sign-in was last tried (clock seconds) and whether it worked.
+        self._auto_signin_at: Optional[float] = None
+        self._auto_signin_ok = False
 
     def get_completed_stops(self, run_id: int) -> set:
         """Get the set of completed stop IDs for a run."""
@@ -344,7 +381,10 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
                 self.signalr_connected = False
                 break
             except MyRideAuthError as err:
-                # The refresh token was rejected: retrying can't help, so ask the user to sign in again.
+                # The refresh token was rejected: sign in automatically if set up (FCPS) and go on.
+                if await self.async_try_auto_sign_in():
+                    continue
+                # Otherwise retrying can't help, so ask the user to sign in again.
                 _LOGGER.warning("My Ride K-12 sign-in was rejected; stopping live updates: %s", err)
                 self.signalr_connected = False
                 if self._entry is not None:
@@ -387,6 +427,76 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             translation_key="signin_expiring",
             translation_placeholders={"expires": dt_util.as_local(expires_at).strftime("%A %H:%M")},
             data={"entry_id": self._entry.entry_id},
+        )
+
+    def _signin_expiring(self) -> bool:
+        """Whether the sign-in is inside the warning window before it expires."""
+        expires_at = self.api.signin_expires_at
+        return expires_at is not None and dt_util.now() >= expires_at - SIGNIN_WARNING
+
+    def _auto_signin_credentials(self) -> Optional[Tuple[str, str, str]]:
+        """The FCPS user name, password and device ID, if automatic sign-in is set up and not stopped."""
+        if self._entry is None:
+            return None
+        data = self._entry.data
+        if data.get(CONF_SIGNIN_SITE) != FCPS_SITE or data.get(CONF_FCPS_BLOCKED):
+            return None
+        values = tuple(data.get(key) for key in (CONF_FCPS_USERNAME, CONF_FCPS_PASSWORD, CONF_FCPS_DEVICE_ID))
+        if not all(isinstance(value, str) and value for value in values):
+            return None
+        return values
+
+    async def async_try_auto_sign_in(self) -> bool:
+        """Sign in to FCPS again without the user, if set up. Return whether there's a new sign-in.
+
+        At most one attempt an hour (a recent success counts: the caller can use its sign-in). On
+        failure, the manual sign-in stays as it is, a repair says why, and failures retrying can't
+        fix (e.g. a rejected password) stop automatic sign-in until the user sets it up again.
+        """
+        credentials = self._auto_signin_credentials()
+        if credentials is None:
+            return False
+        async with self._auto_signin_lock:
+            now = self._clock()
+            if self._auto_signin_at is not None and now - self._auto_signin_at < AUTO_SIGNIN_INTERVAL:
+                return self._auto_signin_ok
+            self._auto_signin_at = now
+            _LOGGER.info("Signing in to FCPS My Ride automatically")
+            result = await self._async_run_auto_sign_in(*credentials)
+            self._auto_signin_ok = result.outcome is Outcome.SIGNED_IN
+            if self._auto_signin_ok:
+                self._async_save_refresh_token()
+                ir.async_delete_issue(self.hass, DOMAIN, auto_signin_issue_id(self._entry.entry_id))
+                ir.async_delete_issue(self.hass, DOMAIN, self._signin_issue_id)
+                _LOGGER.info("Automatic FCPS sign-in worked")
+                return True
+            self._async_auto_sign_in_failed(result)
+            return False
+
+    async def _async_run_auto_sign_in(self, username: str, password: str, device_id: str) -> SignInResult:
+        # A session of its own, so the FCPS and sign-in cookies stay out of Home Assistant's shared one.
+        session = async_create_clientsession(self.hass, auto_cleanup=False, cookie_jar=aiohttp.CookieJar())
+        try:
+            return await FcpsSignIn(session, session.cookie_jar).async_start(username, password, device_id, self.api)
+        except Exception as err:  # pylint: disable=broad-except
+            return SignInResult(Outcome.CANNOT_CONNECT, type(err).__name__)
+        finally:
+            session.detach()
+
+    def _async_auto_sign_in_failed(self, result: SignInResult) -> None:
+        _LOGGER.warning("Automatic FCPS sign-in failed: %s", result.outcome.value)
+        if result.outcome in AUTO_SIGNIN_BLOCKING:
+            self.hass.config_entries.async_update_entry(
+                self._entry, data={**self._entry.data, CONF_FCPS_BLOCKED: result.outcome.value}
+            )
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            auto_signin_issue_id(self._entry.entry_id),
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=AUTO_SIGNIN_ISSUES.get(result.outcome, "auto_signin_cannot_connect"),
         )
 
     def _async_save_refresh_token(self) -> None:
@@ -548,6 +658,15 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             # Notify Home Assistant that data has updated
             self.async_update_listeners()
 
+    async def _async_get_students(self) -> List[Dict[str, Any]]:
+        try:
+            return await self.api.async_get_students()
+        except MyRideAPIError:
+            # Token expired or invalid, attempt self-healing token refresh
+            _LOGGER.info("Session expired or invalid, refreshing Cognito tokens")
+            await self.api.async_refresh()
+            return await self.api.async_get_students()
+
     async def _async_update_data(self) -> Dict[str, Any]:
 
         """Fetch latest student and bus data dynamically."""
@@ -555,14 +674,13 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
         now = dt_util.now()
         
         try:
-            # 1. Fetch students & schedules
+            # 1. Fetch students & schedules; if the sign-in was rejected, try automatic sign-in (FCPS).
             try:
-                students = await self.api.async_get_students()
-            except MyRideAPIError:
-                # Token expired or invalid, attempt self-healing token refresh
-                _LOGGER.info("Session expired or invalid, refreshing Cognito tokens")
-                await self.api.async_refresh()
-                students = await self.api.async_get_students()
+                students = await self._async_get_students()
+            except MyRideAuthError:
+                if not await self.async_try_auto_sign_in():
+                    raise
+                students = await self._async_get_students()
 
         except MyRideAuthError as err:
             # The refresh token was rejected: Home Assistant starts the reauth flow, whose repair
@@ -574,6 +692,12 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             raise UpdateFailed(f"Failed to communicate with My Ride K-12 API: {err}") from err
 
         self._async_save_refresh_token()
+        if self._auto_signin_credentials() is not None:
+            if self._signin_expiring():
+                await self.async_try_auto_sign_in()
+            else:
+                # Signed in (e.g. by hand) since a failure that retrying could fix: nothing to fix now.
+                ir.async_delete_issue(self.hass, DOMAIN, auto_signin_issue_id(self._entry.entry_id))
         self._async_check_signin_expiry()
 
         # Re-apply any live ETAs from SignalR that are currently stored
