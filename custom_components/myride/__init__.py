@@ -198,6 +198,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     coordinator = MyRideDataUpdateCoordinator(hass, api, entry)
+    # A stopped automatic sign-in outlives a restart; its repair doesn't, so raise it again.
+    coordinator.async_raise_auto_sign_in_stop_repair()
 
     # Get an access token on startup; if the sign-in has expired, try automatic sign-in (FCPS).
     try:
@@ -507,6 +509,24 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             self.hass.config_entries.async_update_entry(
                 self._entry, data={**self._entry.data, CONF_FCPS_BLOCKED: result.outcome.value}
             )
+        self._async_raise_auto_sign_in_repair(AUTO_SIGNIN_ISSUES.get(result.outcome, "auto_signin_cannot_connect"))
+
+    def async_raise_auto_sign_in_stop_repair(self) -> None:
+        """Raise the repair for a stopped automatic sign-in, e.g. again after a restart.
+
+        Setting automatic sign-in up again or turning it off clears the stop and the repair.
+        """
+        if self._entry is None or self._entry.data.get(CONF_SIGNIN_SITE) != FCPS_SITE:
+            return
+        reason = self._entry.data.get(CONF_FCPS_BLOCKED)
+        if not reason:
+            return
+        outcome = next((o for o in AUTO_SIGNIN_BLOCKING if o.value == reason), Outcome.UNEXPECTED_STEP)
+        self._async_raise_auto_sign_in_repair(AUTO_SIGNIN_ISSUES[outcome])
+
+    def _async_raise_auto_sign_in_repair(self, translation_key: str) -> None:
+        # Not persistent: Home Assistant drops it at a restart, and setup raises it again while
+        # automatic sign-in is stopped.
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -514,7 +534,7 @@ class MyRideDataUpdateCoordinator(DataUpdateCoordinator[Dict[str, Any]]):
             is_fixable=False,
             is_persistent=False,
             severity=ir.IssueSeverity.WARNING,
-            translation_key=AUTO_SIGNIN_ISSUES.get(result.outcome, "auto_signin_cannot_connect"),
+            translation_key=translation_key,
         )
 
     def _async_save_refresh_token(self) -> None:

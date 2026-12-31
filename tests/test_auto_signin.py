@@ -392,6 +392,74 @@ async def test_live_updates_back_off_while_a_recent_sign_in_keeps_being_rejected
     entry.async_start_reauth.assert_not_called()
 
 
+async def _set_up(data, api=None):
+    """Set up an entry (as after a restart); return the entry and the issue registry mock."""
+    entry = _entry(data)
+    hass = _hass()
+    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=True)
+    hass.async_create_background_task.side_effect = lambda coro, name: coro.close()
+    if api is None:
+        api = _api()
+        api.signin_expires_at = None  # not about to expire: no renewal at setup
+    with patch("custom_components.myride.MyRideAPI", return_value=api), patch(
+        "custom_components.myride.async_create_clientsession", side_effect=AssertionError("no sign-in")
+    ), patch("custom_components.myride.ir") as ir:
+        ir.IssueSeverity.WARNING = "warning"
+        try:
+            await async_setup_entry(hass, entry)
+        except ConfigEntryAuthFailed:
+            pass
+    return hass, ir
+
+
+def _auto_signin_issues(hass, ir):
+    return [c for c in ir.async_create_issue.call_args_list if c.args[2] == "auto_signin_entry-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason, translation_key",
+    [
+        ("rejected", "auto_signin_rejected"),
+        ("code_required", "auto_signin_code_required"),
+        ("code_rejected", "auto_signin_code_required"),
+        ("unexpected_step", "auto_signin_unexpected"),
+        ("wrong_account", "auto_signin_wrong_account"),
+        ("something_new", "auto_signin_unexpected"),
+    ],
+)
+async def test_setup_raises_the_repair_again_for_a_stopped_automatic_sign_in(reason, translation_key):
+    hass, ir = await _set_up({**AUTO_DATA, "fcps_signin_blocked": reason})
+
+    issues = _auto_signin_issues(hass, ir)
+    assert len(issues) == 1
+    assert issues[0].args == (hass, "myride", "auto_signin_entry-1")
+    assert issues[0].kwargs == {
+        "is_fixable": False,
+        "is_persistent": False,
+        "severity": "warning",
+        "translation_key": translation_key,
+    }
+
+
+@pytest.mark.asyncio
+async def test_setup_raises_the_repair_again_even_when_it_asks_to_sign_in_by_hand():
+    api = _api()
+    api.async_refresh = AsyncMock(side_effect=MyRideAuthError("invalid_grant"))
+
+    hass, ir = await _set_up({**AUTO_DATA, "fcps_signin_blocked": "rejected"}, api=api)
+
+    assert [c.kwargs["translation_key"] for c in _auto_signin_issues(hass, ir)] == ["auto_signin_rejected"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", [AUTO_DATA, BASE_DATA, {**BASE_DATA, "signin_site": "generic", "fcps_signin_blocked": "rejected"}])
+async def test_setup_without_a_stop_raises_no_automatic_sign_in_repair(data):
+    hass, ir = await _set_up(data)
+
+    assert _auto_signin_issues(hass, ir) == []
+
+
 @pytest.mark.asyncio
 async def test_setup_signs_in_automatically_when_the_stored_sign_in_has_expired():
     entry = _entry()
