@@ -57,7 +57,7 @@ FCPS My Ride sign-ins last 5 days, and refreshing doesn't extend them, so normal
 
 To set it up, go to **Settings** -> **Devices & Services** -> **My Ride K-12** -> **Configure**, and enter your FCPS user name and password. FCPS then asks for the 6-digit code from your authenticator app, once. After that, FCPS remembers Home Assistant and doesn't ask for a code again. **Configure** also lets you change the sign-in or turn automatic sign-in off.
 
-* **What's stored:** your FCPS user name and password, and a random device ID, in the config entry (Home Assistant's `.storage`, in plain text, so also in your backups). Turning automatic sign-in off removes them. No authenticator secret is stored; the code is entered by you, once.
+* **What's stored:** your FCPS user name and password, and a random device ID, in the config entry (Home Assistant's `.storage`, in plain text, so also in your backups). Turning automatic sign-in off removes them. No authenticator secret is stored; the code is entered by you, once. **Download diagnostics** on the entry hides them, along with the refresh token and district.
 * **Your FCPS account** lists Home Assistant as a trusted device named "Home Assistant". If you remove it there, automatic sign-in stops until you set it up again with a new code.
 * **If it fails** (for example, after you change your FCPS password), Home Assistant shows a repair, **Automatic sign-in needs attention**, saying why, and you sign in by hand as before. It tries at most once an hour, and doesn't retry a rejected password until you fix it in **Configure**.
 

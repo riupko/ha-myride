@@ -225,6 +225,28 @@ class MockRepairsFlow:
         return {"type": "abort", "reason": reason, "next_flow": next_flow}
 
 
+class _Diagnostics:
+    """homeassistant.components.diagnostics: async_redact_data, as Home Assistant implements it."""
+
+    REDACTED = "**REDACTED**"
+
+    @classmethod
+    def async_redact_data(cls, data, to_redact):
+        if isinstance(data, list):
+            return [cls.async_redact_data(item, to_redact) for item in data]
+        if not isinstance(data, dict):
+            return data
+        redacted = dict(data)
+        for key, value in redacted.items():
+            if value is None or (isinstance(value, str) and not value):
+                continue
+            if key in to_redact:
+                redacted[key] = cls.REDACTED
+            elif isinstance(value, (dict, list)):
+                redacted[key] = cls.async_redact_data(value, to_redact)
+        return redacted
+
+
 ha_repairs = MagicMock()
 ha_repairs.RepairsFlow = MockRepairsFlow
 ha_repairs.FlowType = FlowType
@@ -233,6 +255,7 @@ ha_config_entries.SOURCE_REAUTH = "reauth"
 # Register platforms
 sys.modules["homeassistant.components"] = MagicMock()
 sys.modules["homeassistant.components.repairs"] = ha_repairs
+sys.modules["homeassistant.components.diagnostics"] = _Diagnostics
 sys.modules["homeassistant.components.sensor"] = ha_sensor
 sys.modules["homeassistant.components.device_tracker"] = ha_tracker
 sys.modules["homeassistant.components.device_tracker.config_entry"] = ha_tracker
