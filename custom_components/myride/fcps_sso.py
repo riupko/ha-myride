@@ -113,6 +113,18 @@ def device_profile(device_id: str) -> Dict[str, Any]:
     }
 
 
+def _well_formed(callback: Any) -> bool:
+    """Whether a callback has the shape FCPS sends: an object with a type, and its output and input
+    (if any) lists of objects that each carry a value. The helpers below rely on it."""
+    if not isinstance(callback, dict) or not isinstance(callback.get("type"), str):
+        return False
+    for key in ("output", "input"):
+        items = callback.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(item, dict) and "value" in item for item in items):
+            return False
+    return True
+
+
 def _outputs(callback: Dict[str, Any]) -> Dict[str, Any]:
     return {o.get("name"): o.get("value") for o in callback.get("output") or []}
 
@@ -186,8 +198,10 @@ class FcpsSignIn:
             raise _Stop(SignInResult(Outcome.CANNOT_CONNECT, type(err).__name__)) from None
         if status == 401:
             raise _Stop(SignInResult(Outcome.REJECTED, "401"))
-        if status != 200 or not isinstance(answer, dict):
+        if status != 200:
             raise _Stop(SignInResult(Outcome.CANNOT_CONNECT, f"status {status}"))
+        if not isinstance(answer, dict):
+            raise _Stop(SignInResult(Outcome.UNEXPECTED_STEP, "malformed response"))
         return answer
 
     async def _run(
@@ -201,12 +215,16 @@ class FcpsSignIn:
     ) -> SignInResult:
         code_sent = False
         for _ in range(MAX_STEPS):
+            if not isinstance(body, dict):
+                return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "malformed response"))
             token_id = body.get("tokenId")
             if isinstance(token_id, str) and token_id:
                 return await self._finish(token_id, api)
             callbacks = body.get("callbacks")
             if not isinstance(callbacks, list) or not callbacks:
                 return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "no callbacks"))
+            if not all(_well_formed(callback) for callback in callbacks):
+                return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "malformed callback"))
 
             types = [cb.get("type") for cb in callbacks]
             _LOGGER.debug("FCPS sign-in step: %s", types)

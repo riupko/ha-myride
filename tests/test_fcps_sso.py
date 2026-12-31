@@ -207,6 +207,55 @@ async def test_unknown_step_stops_without_guessing(step, expected_detail):
     assert len(session.requests) == 2
 
 
+def _name_step(**callback):
+    """A user-name step whose callback has the given fields replaced."""
+    base = {"type": "NameCallback", "output": [{"name": "prompt", "value": "User Name"}], "input": [{"name": "IDToken1", "value": ""}]}
+    return {"authId": "a", "callbacks": [{**base, **callback}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body, expected_detail",
+    [
+        (["not", "a", "dict"], "malformed response"),
+        ("text", "malformed response"),
+        ({"authId": "a", "callbacks": ["NameCallback"]}, "malformed callback"),
+        ({"authId": "a", "callbacks": [{"output": [], "input": []}]}, "malformed callback"),  # no type
+        (_name_step(input={"name": "IDToken1", "value": ""}), "malformed callback"),
+        (_name_step(input=["x"]), "malformed callback"),
+        (_name_step(output="User Name"), "malformed callback"),
+        (_name_step(output={"prompt": "User Name"}), "malformed callback"),
+        (_name_step(output=["prompt"]), "malformed callback"),
+        (_name_step(input=[{"name": "IDToken1"}]), "malformed callback"),  # input without a value
+        (_name_step(output=[{"name": "prompt"}]), "malformed callback"),  # output without a value
+    ],
+)
+async def test_malformed_step_stops_cleanly(body, expected_detail):
+    session = ScriptedSession(
+        {("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step()) + [FakeResponse(status=200, json_data=body)]}
+    )
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert (result.outcome, result.detail) == (Outcome.UNEXPECTED_STEP, expected_detail)
+    assert len(session.requests) == 2
+    api.async_exchange_code.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_malformed_code_step_stops_cleanly():
+    code_step = fcps_code_step()
+    code_step["callbacks"][1]["input"] = [0]  # the Submit choice's input isn't an object
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), code_step))
+
+    started = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    # Stopped before asking for a code, so the user isn't asked for one that can't be sent.
+    assert (started.outcome, started.detail, started.pending) == (Outcome.UNEXPECTED_STEP, "malformed callback", None)
+    assert len(session.posted_json(FCPS_AUTHENTICATE)) == 3
+
+
 @pytest.mark.asyncio
 async def test_landing_on_the_fcps_login_page_means_the_session_was_not_accepted():
     session = ScriptedSession(
