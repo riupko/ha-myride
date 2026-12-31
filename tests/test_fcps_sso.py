@@ -361,7 +361,7 @@ async def test_ordinary_cookie_name_signs_in_and_logs_out(cookie_name):
     assert (method, url) == ("POST", f"{FCPS_LOGOUT}?_action=logout")
     assert kwargs["headers"] == {
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide",
-        "Accept-API-Version": "resource=2.1, protocol=1.0",
+        "Accept-API-Version": "resource=3.1, protocol=1.0",
         "Content-Type": "application/json",
         cookie_name: "sso-token-1",
     }
@@ -392,6 +392,18 @@ async def test_server_info_error_status_stops_cleanly(status, outcome):
     api.async_exchange_code.assert_not_awaited()
     # No redirects follow, and with no cookie name there's no logout to send.
     assert [(m, u.split("?")[0]) for m, u, kw in session.requests][-1] == ("GET", FCPS_SERVERINFO)
+
+
+@pytest.mark.asyncio
+async def test_logout_is_accepted_with_the_sessions_api_version(caplog):
+    caplog.set_level(logging.DEBUG, logger="custom_components.myride.fcps_sso")
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.SIGNED_IN
+    # The fake answers 404 to any version but resource=3.1, like the sign-in's other endpoints.
+    assert "FCPS session logged out: 200" in caplog.text
 
 
 @pytest.mark.asyncio

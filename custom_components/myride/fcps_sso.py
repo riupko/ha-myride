@@ -8,7 +8,9 @@ login callback, whose code is exchanged with PKCE like a pasted one. The FCPS se
 at the end.
 
 Each AM endpoint needs its own Accept-API-Version and answers 404 to any other: the journey
-(authenticate) uses resource=2.1, protocol=1.0; server info uses resource=1.1, protocol=1.0.
+(authenticate) uses resource=2.1, protocol=1.0; server info uses resource=1.1, protocol=1.0; the
+sessions logout uses resource=3.1, protocol=1.0 (ForgeRock's documented version, not yet confirmed
+against FCPS; a failed logout doesn't change the sign-in's result).
 
 The client answers only the steps it knows and stops on anything else. It never logs the user
 name, password, codes, session or tokens, or the device identifier.
@@ -46,6 +48,8 @@ MAX_REDIRECTS = 6
 # Each endpoint answers only the API version it supports (server info says 404 to resource=2.1).
 API_HEADERS = {"Accept-API-Version": "resource=2.1, protocol=1.0", "Content-Type": "application/json"}
 SERVERINFO_HEADERS = {"Accept-API-Version": "resource=1.1, protocol=1.0"}
+# ForgeRock's documented version for sessions logout; not yet seen against FCPS.
+LOGOUT_HEADERS = {"Accept-API-Version": "resource=3.1, protocol=1.0", "Content-Type": "application/json"}
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide"
 DEVICE_NAME = "Home Assistant"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
@@ -377,7 +381,7 @@ class FcpsSignIn:
 
     async def _logout(self, cookie_name: str, token_id: str) -> None:
         try:
-            async with await self._request("post", LOGOUT_URL, headers={**API_HEADERS, cookie_name: token_id}) as resp:
+            async with await self._request("post", LOGOUT_URL, headers={**LOGOUT_HEADERS, cookie_name: token_id}) as resp:
                 _LOGGER.debug("FCPS session logged out: %s", resp.status)
         except Exception as err:  # pylint: disable=broad-except
             # Best effort: the sign-in's result stands whatever happens here.

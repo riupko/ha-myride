@@ -166,6 +166,7 @@ FCPS_SERVERINFO_BODY = {"cookieName": FCPS_COOKIE_NAME, "domains": []}
 # Each FCPS endpoint answers only the API version it supports; any other gets FCPS's 404.
 FCPS_AUTHENTICATE_VERSION = "resource=2.1, protocol=1.0"
 FCPS_SERVERINFO_VERSION = "resource=1.1, protocol=1.0"
+FCPS_LOGOUT_VERSION = "resource=3.1, protocol=1.0"  # ForgeRock's documented version; unverified on FCPS
 
 
 def fcps_not_found():
@@ -218,7 +219,9 @@ def fcps_routes(*journey_bodies, final_hop=None, callback_state=None, logout_sta
         ("GET", MYRIDE_AUTHORIZE): [authorize],
         ("GET", FCPS_AM_AUTHORIZE): [final_hop or redirect(f"{MYRIDE_IDPRESPONSE}?code=idp-code&state=idp-state")],
         ("GET", MYRIDE_IDPRESPONSE): [idpresponse],
-        ("POST", FCPS_LOGOUT): [FakeResponse(status=logout_status, json_data={"result": "Successfully logged out"})],
+        ("POST", FCPS_LOGOUT): [
+            versioned(FakeResponse(status=logout_status, json_data={"result": "Successfully logged out"}), FCPS_LOGOUT_VERSION)
+        ],
     }
 
 
