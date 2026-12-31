@@ -12,6 +12,19 @@ CONF_DISTRICTS = "districts"
 CONF_REFRESH_TOKEN = "refresh_token"
 CONF_SIGNIN_SITE = "signin_site"
 
+# Automatic FCPS sign-in (optional): the FCPS user name and password, this Home Assistant's FCPS
+# device ID, and why automatic sign-in stopped until the user fixes it (if it did).
+CONF_FCPS_USERNAME = "fcps_username"
+CONF_FCPS_PASSWORD = "fcps_password"
+CONF_FCPS_DEVICE_ID = "fcps_device_id"
+CONF_FCPS_BLOCKED = "fcps_signin_blocked"
+AUTO_SIGNIN_KEYS = (CONF_FCPS_USERNAME, CONF_FCPS_PASSWORD, CONF_FCPS_DEVICE_ID, CONF_FCPS_BLOCKED)
+
+
+def auto_signin_issue_id(entry_id: str) -> str:
+    """The repair issue raised when automatic sign-in needs the user's attention."""
+    return f"auto_signin_{entry_id}"
+
 # Polling intervals in seconds
 DEFAULT_POLL_INTERVAL_ACTIVE = 30
 DEFAULT_POLL_INTERVAL_PASSIVE = 900

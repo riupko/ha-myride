@@ -39,6 +39,34 @@ class MockConfigFlow:
         }
 
 
+class MockOptionsFlow:
+    """Options flow: Home Assistant sets hass and config_entry before the first step."""
+
+    hass = None
+    config_entry = None
+
+    def async_show_form(self, step_id, data_schema=None, errors=None, description_placeholders=None):
+        return {
+            "type": "form",
+            "step_id": step_id,
+            "data_schema": data_schema,
+            "errors": errors or {},
+            "description_placeholders": description_placeholders or {},
+        }
+
+    def async_show_menu(self, step_id, menu_options, description_placeholders=None):
+        return {"type": "menu", "step_id": step_id, "menu_options": menu_options}
+
+    def async_create_entry(self, title="", data=None):
+        return {"type": "create_entry", "title": title, "data": data}
+
+    def async_abort(self, reason, description_placeholders=None):
+        return {"type": "abort", "reason": reason}
+
+    def async_remove(self):
+        pass
+
+
 class ConfigEntryAuthFailed(Exception):
     pass
 
@@ -110,6 +138,7 @@ class MockTrackerEntity:
 # Define and register mocks
 ha_config_entries = MagicMock()
 ha_config_entries.ConfigFlow = MockConfigFlow
+ha_config_entries.OptionsFlow = MockOptionsFlow
 
 ha_helpers = MagicMock()
 ha_helpers.aiohttp_client = MagicMock()
@@ -146,7 +175,9 @@ ha_helpers.entity_registry = ha_entity_registry
 # Register all modules
 sys.modules["homeassistant"] = ha_mock
 sys.modules["homeassistant.config_entries"] = ha_config_entries
-sys.modules["homeassistant.core"] = MagicMock()
+ha_core = MagicMock()
+ha_core.callback = lambda func: func
+sys.modules["homeassistant.core"] = ha_core
 sys.modules["homeassistant.helpers"] = ha_helpers
 sys.modules["homeassistant.helpers.aiohttp_client"] = ha_helpers.aiohttp_client
 sys.modules["homeassistant.helpers.update_coordinator"] = ha_helpers.update_coordinator

@@ -41,6 +41,46 @@
       "reauth_successful": "Signed in again."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Automatic sign-in",
+        "description": "Home Assistant signs in to FCPS for you before the My Ride sign-in runs out.",
+        "menu_options": {
+          "credentials": "Change the FCPS sign-in",
+          "disable": "Turn off automatic sign-in"
+        }
+      },
+      "credentials": {
+        "title": "Automatic sign-in",
+        "description": "FCPS My Ride sign-ins last 5 days. With automatic sign-in, Home Assistant signs in again for you before yours runs out.\n\nEnter your FCPS user name and password. Home Assistant keeps them in this entry, so they are also in your backups. Your FCPS account will list Home Assistant as a trusted device named \"Home Assistant\". If automatic sign-in ever fails, you can still sign in by hand.",
+        "data": {
+          "username": "FCPS user name",
+          "password": "FCPS password"
+        }
+      },
+      "code": {
+        "title": "Enter your code",
+        "description": "Enter the 6-digit code from your authenticator app. FCPS then remembers Home Assistant, so you won't need a code again.",
+        "data": {
+          "code": "Code"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "FCPS didn't accept that user name and password.",
+      "invalid_code": "That code didn't work. Enter the current code from your authenticator app.",
+      "code_expired": "The sign-in timed out or the code didn't work. Enter your password again to start over.",
+      "unexpected_step": "FCPS asked for something Home Assistant can't answer. Sign in once on the FCPS website to check your account, then try again.",
+      "not_accepted": "FCPS signed you in, but My Ride didn't accept the sign-in. Try again later.",
+      "wrong_account": "This FCPS account isn't linked to this entry's school district.",
+      "cannot_connect": "Couldn't reach FCPS or My Ride K-12.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "fcps_only": "Automatic sign-in is only available for FCPS My Ride."
+    }
+  },
   "issues": {
     "signin_expiring": {
       "title": "My Ride K-12 sign-in expires {expires}",

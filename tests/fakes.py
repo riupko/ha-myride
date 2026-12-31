@@ -57,6 +57,14 @@ class ScriptedSession:
         self.requests = []
         self.closed = False
         self.detached = False
+        self._cookie_jar = None
+
+    @property
+    def cookie_jar(self):
+        # Made on first use: a cookie jar needs the running event loop.
+        if self._cookie_jar is None:
+            self._cookie_jar = aiohttp.CookieJar()
+        return self._cookie_jar
 
     def _answer(self, method, url, kwargs):
         self.requests.append((method, url, copy.deepcopy(kwargs)))
