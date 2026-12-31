@@ -1,10 +1,12 @@
 """Fakes for the HTTP boundary: an aiohttp session whose responses the test chooses."""
 import copy
+from http.cookies import SimpleCookie
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 import jwt
+from yarl import URL
 
 
 def make_id_token(groups):
@@ -14,13 +16,18 @@ def make_id_token(groups):
 
 
 class FakeResponse:
-    """An aiohttp response usable as `async with session.post(...) as resp`."""
+    """An aiohttp response usable as `async with session.post(...) as resp`.
 
-    def __init__(self, status, json_data=None, text_data="", headers=None):
+    `set_cookies` (a name -> value mapping, or a SimpleCookie for attributes such as Path and
+    Domain) is what the response's Set-Cookie headers would carry; ScriptedSession puts it in its jar.
+    """
+
+    def __init__(self, status, json_data=None, text_data="", headers=None, set_cookies=None):
         self.status = status
         self._json_data = json_data or {}
         self._text_data = text_data
         self.headers = headers or {}
+        self.set_cookies = set_cookies
 
     async def json(self, *args, **kwargs):
         return self._json_data
@@ -50,6 +57,10 @@ class ScriptedSession:
     `routes` maps (method, URL without query) to a list of responses, each a FakeResponse or a
     callable taking (url, kwargs) and returning one. Every request is recorded in `requests`
     (with a deep copy of its JSON body, since the client edits the journey body in place).
+
+    Like aiohttp, it keeps cookies in `cookie_jar`: each request carries the jar's cookies for its
+    URL as a `Cookie` header (recorded, and seen by callable responses), and a response's
+    `set_cookies` go into the jar for the request's URL.
     """
 
     def __init__(self, routes):
@@ -67,13 +78,20 @@ class ScriptedSession:
         return self._cookie_jar
 
     def _answer(self, method, url, kwargs):
-        self.requests.append((method, url, copy.deepcopy(kwargs)))
+        sent = copy.deepcopy(kwargs)
+        cookies = self.cookie_jar.filter_cookies(URL(url))
+        if cookies:
+            sent["headers"] = {**(sent.get("headers") or {}), "Cookie": "; ".join(f"{k}={m.value}" for k, m in cookies.items())}
+        self.requests.append((method, url, sent))
         key = (method, url.split("?")[0])
         queue = self.routes.get(key)
         if not queue:
             raise AssertionError(f"unexpected request {method} {key[1]}")
         response = queue.pop(0)
-        return response(url, kwargs) if callable(response) else response
+        response = response(url, sent) if callable(response) else response
+        if getattr(response, "set_cookies", None):
+            self.cookie_jar.update_cookies(response.set_cookies, response_url=URL(url))
+        return response
 
     def post(self, url, **kwargs):
         return self._answer("POST", url, kwargs)
@@ -189,35 +207,81 @@ def fcps_serverinfo(body=None):
     return versioned(FakeResponse(status=200, json_data=FCPS_SERVERINFO_BODY if body is None else body), FCPS_SERVERINFO_VERSION)
 
 
-def journey(*bodies, status=200):
-    return [versioned(FakeResponse(status=status, json_data=body), FCPS_AUTHENTICATE_VERSION) for body in bodies]
+def fcps_session_cookie(token_id, cookie_name=FCPS_COOKIE_NAME, domain=None):
+    """The session cookie FCPS sets with the journey's tokenId: Path=/, Secure, HttpOnly, and
+    host-only unless `domain` is given."""
+    cookie = SimpleCookie()
+    cookie[cookie_name] = token_id
+    cookie[cookie_name]["path"] = "/"
+    cookie[cookie_name]["secure"] = True
+    cookie[cookie_name]["httponly"] = True
+    if domain:
+        cookie[cookie_name]["domain"] = domain
+    return cookie
+
+
+def journey(*bodies, status=200, cookie_name=FCPS_COOKIE_NAME, sets_cookie=True, cookie_domain=None):
+    """Journey answers. Like FCPS, the one that carries the tokenId also sets the session cookie
+    (named like server info's cookieName) unless `sets_cookie` is False."""
+
+    def answer(body):
+        token_id = body.get("tokenId") if isinstance(body, dict) else None
+        cookies = fcps_session_cookie(token_id, cookie_name, cookie_domain) if token_id and sets_cookie else None
+        return versioned(FakeResponse(status=status, json_data=body, set_cookies=cookies), FCPS_AUTHENTICATE_VERSION)
+
+    return [answer(body) for body in bodies]
 
 
 def redirect(location):
     return FakeResponse(status=302, headers={"Location": location})
 
 
-def fcps_routes(*journey_bodies, final_hop=None, callback_state=None, logout_status=200):
+def sent_cookies(kwargs):
+    """The cookies a ScriptedSession request carried, by name."""
+    cookie = SimpleCookie()
+    cookie.load((kwargs.get("headers") or {}).get("Cookie", ""))
+    return {name: morsel.value for name, morsel in cookie.items()}
+
+
+def fcps_routes(
+    *journey_bodies,
+    final_hop=None,
+    callback_state=None,
+    logout_status=200,
+    cookie_name=FCPS_COOKIE_NAME,
+    am_sets_cookie=True,
+    am_cookie_domain=None,
+):
     """Routes for a whole FCPS sign-in: the journey, server info, the redirects, and the logout.
 
-    The FCPS authorize hop goes to My Ride's idpresponse unless `final_hop` replaces it; the
-    idpresponse hop lands on the callback with the authorize URL's state unless `callback_state`
-    replaces it.
+    Server info names the session cookie `cookie_name`, which FCPS sets with the tokenId unless
+    `am_sets_cookie` is False (for the parent domain if `am_cookie_domain` is given). The FCPS
+    authorize hop goes to My Ride's idpresponse if that cookie arrives with the tokenId, else to the
+    FCPS login page like FCPS; `final_hop` replaces it. The idpresponse hop lands on the callback
+    with the authorize URL's state unless `callback_state` replaces it.
     """
     states = {}
+    token_ids = [b["tokenId"] for b in journey_bodies if isinstance(b, dict) and b.get("tokenId")]
 
     def authorize(url, kwargs):
         states["state"] = parse_qs(urlparse(url).query)["state"][0]
         return redirect(f"{FCPS_AM_AUTHORIZE}?client_id=x&response_type=code")
 
+    def am_authorize(url, kwargs):
+        if token_ids and sent_cookies(kwargs).get(cookie_name) == token_ids[-1]:
+            return redirect(f"{MYRIDE_IDPRESPONSE}?code=idp-code&state=idp-state")
+        return redirect("https://sso.fcps.edu/login/?goto=https%3A%2F%2Faic.fcps.edu%2Fam%2Foauth2%2Fauthorize")
+
     def idpresponse(url, kwargs):
         return redirect(f"{FCPS_CALLBACK}?code=code-123&state={callback_state or states['state']}")
 
     return {
-        ("POST", FCPS_AUTHENTICATE): journey(*journey_bodies),
-        ("GET", FCPS_SERVERINFO): [fcps_serverinfo()],
+        ("POST", FCPS_AUTHENTICATE): journey(
+            *journey_bodies, cookie_name=cookie_name, sets_cookie=am_sets_cookie, cookie_domain=am_cookie_domain
+        ),
+        ("GET", FCPS_SERVERINFO): [fcps_serverinfo({"cookieName": cookie_name, "domains": []})],
         ("GET", MYRIDE_AUTHORIZE): [authorize],
-        ("GET", FCPS_AM_AUTHORIZE): [final_hop or redirect(f"{MYRIDE_IDPRESPONSE}?code=idp-code&state=idp-state")],
+        ("GET", FCPS_AM_AUTHORIZE): [final_hop or am_authorize],
         ("GET", MYRIDE_IDPRESPONSE): [idpresponse],
         ("POST", FCPS_LOGOUT): [
             versioned(FakeResponse(status=logout_status, json_data={"result": "Successfully logged out"}), FCPS_LOGOUT_VERSION)

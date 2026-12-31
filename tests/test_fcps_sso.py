@@ -14,6 +14,7 @@ from yarl import URL
 from custom_components.myride.api import MyRideAuthError
 from custom_components.myride.fcps_sso import FcpsSignIn, Outcome, device_profile, new_device_id
 from tests.fakes import (
+    FCPS_AM_AUTHORIZE,
     FCPS_AUTHENTICATE,
     FCPS_COOKIE_NAME,
     FCPS_LOGOUT,
@@ -88,7 +89,8 @@ def _api():
 
 
 def _client(session):
-    return FcpsSignIn(session, aiohttp.CookieJar())
+    # Like Home Assistant's setup: the client keeps its cookies in the session's own jar.
+    return FcpsSignIn(session, session.cookie_jar)
 
 
 def _inputs(body):
@@ -111,7 +113,7 @@ async def test_new_device_asks_for_a_code_then_signs_in_and_remembers_the_device
     session = ScriptedSession(
         fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step(), fcps_remember_step(), FCPS_SUCCESS)
     )
-    jar = aiohttp.CookieJar()
+    jar = session.cookie_jar
     client = FcpsSignIn(session, jar)
     api = _api()
 
@@ -161,7 +163,7 @@ async def test_first_setup_signs_in_against_fcps_api_versions():
     session = ScriptedSession(
         fcps_routes(fcps_credentials_step(), fcps_device_step(), fcps_code_step(), fcps_remember_step(), FCPS_SUCCESS)
     )
-    jar = aiohttp.CookieJar()
+    jar = session.cookie_jar
     client = FcpsSignIn(session, jar)
     api = _api()
 
@@ -348,10 +350,10 @@ async def test_illegal_cookie_name_stops_cleanly(cookie_name):
 # FCPS's real name is 15 lowercase hex characters, like the last one.
 @pytest.mark.parametrize("cookie_name", ["iPlanetDirectoryPro", "abc123-xyz_1", "fedcba987654321"])
 async def test_ordinary_cookie_name_signs_in_and_logs_out(cookie_name):
-    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
-    routes[("GET", FCPS_SERVERINFO)] = [fcps_serverinfo({"cookieName": cookie_name})]
-    session = ScriptedSession(routes)
-    jar = aiohttp.CookieJar()
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, cookie_name=cookie_name)
+    )
+    jar = session.cookie_jar
 
     result = await FcpsSignIn(session, jar).async_start(USER, PASSWORD, DEVICE_ID, _api())
 
@@ -359,11 +361,13 @@ async def test_ordinary_cookie_name_signs_in_and_logs_out(cookie_name):
     assert jar.filter_cookies(URL("https://aic.fcps.edu/am/oauth2/authorize"))[cookie_name].value == "sso-token-1"
     method, url, kwargs = session.requests[-1]
     assert (method, url) == ("POST", f"{FCPS_LOGOUT}?_action=logout")
+    # The client's headers, plus the session cookie the jar sends with every FCPS request.
     assert kwargs["headers"] == {
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide",
         "Accept-API-Version": "resource=3.1, protocol=1.0",
         "Content-Type": "application/json",
         cookie_name: "sso-token-1",
+        "Cookie": f"{cookie_name}=sso-token-1",
     }
 
 
@@ -475,6 +479,63 @@ async def test_server_info_error_status_stops_cleanly(status, outcome):
     api.async_exchange_code.assert_not_awaited()
     # No redirects follow, and with no cookie name there's no logout to send.
     assert [(m, u.split("?")[0]) for m, u, kw in session.requests][-1] == ("GET", FCPS_SERVERINFO)
+
+
+def _sent_cookie(session, url):
+    """The Cookie header sent with the (single) request to `url`."""
+    (kwargs,) = [kw for m, u, kw in session.requests if u.split("?")[0] == url]
+    return kwargs["headers"].get("Cookie")
+
+
+@pytest.mark.asyncio
+async def test_session_cookie_is_sent_on_the_fcps_authorize_hop():
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.SIGNED_IN
+    assert _sent_cookie(session, FCPS_AM_AUTHORIZE) == "0a1b2c3d4e5f607=sso-token-1"
+    # The sign-in's own endpoints carry nothing before FCPS sets the cookie.
+    assert session.requests[0][2]["headers"].get("Cookie") is None
+    assert _sent_cookie(session, MYRIDE_AUTHORIZE) is None
+
+
+@pytest.mark.asyncio
+async def test_client_sends_the_session_cookie_when_fcps_sets_none():
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, am_sets_cookie=False))
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.SIGNED_IN
+    assert _sent_cookie(session, FCPS_AM_AUTHORIZE) == "0a1b2c3d4e5f607=sso-token-1"
+
+
+@pytest.mark.asyncio
+async def test_without_the_session_cookie_fcps_sends_the_redirect_to_its_login_page():
+    """The fake's FCPS authorize hop checks the cookie, like FCPS: a client whose cookie misses the
+    session's jar is sent to the FCPS login page."""
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, am_sets_cookie=False))
+
+    result = await FcpsSignIn(session, aiohttp.CookieJar()).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert (result.outcome, result.detail) == (Outcome.NOT_ACCEPTED, "sent to the FCPS login page")
+    assert _sent_cookie(session, FCPS_AM_AUTHORIZE) is None
+
+
+@pytest.mark.asyncio
+async def test_fcps_cookie_and_the_clients_copy_send_one_session_cookie():
+    """FCPS's cookie for the parent domain and the client's own host cookie share a name and a
+    value; the hop gets the session once, and the sign-in goes on."""
+    session = ScriptedSession(
+        fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS, am_cookie_domain="fcps.edu")
+    )
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.SIGNED_IN
+    jar_values = [(c["domain"], c.value) for c in session.cookie_jar if c.key == FCPS_COOKIE_NAME]
+    assert sorted(jar_values) == [("aic.fcps.edu", "sso-token-1"), ("fcps.edu", "sso-token-1")]
+    assert _sent_cookie(session, FCPS_AM_AUTHORIZE) == "0a1b2c3d4e5f607=sso-token-1"
 
 
 @pytest.mark.asyncio
