@@ -8,6 +8,7 @@ import pytest
 from custom_components.myride.config_flow import MyRideConfigFlow, MyRideOptionsFlow
 from tests.fakes import (
     FCPS_AUTHENTICATE,
+    FCPS_SERVERINFO,
     FCPS_SUCCESS,
     FakeResponse,
     ScriptedSession,
@@ -101,6 +102,26 @@ async def test_set_up_offers_change_or_turn_off():
     flow, _ = _flow(AUTO_DATA)
 
     assert await flow.async_step_init() == {"type": "menu", "step_id": "init", "menu_options": ["credentials", "disable"]}
+
+
+@pytest.mark.asyncio
+@patch("custom_components.myride.config_flow.MyRideAPI")
+async def test_illegal_cookie_name_from_fcps_shows_a_form_error(mock_api_class):
+    _exchange_api(mock_api_class)
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+    routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=200, json_data={"cookieName": "bad name"})]
+    session = ScriptedSession(routes)
+    flow, _ = _flow(BASE_DATA)
+    create, device, ir = _patched(session)
+
+    with create, device, ir:
+        result = await flow.async_step_credentials({"username": USER, "password": PASSWORD})
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "credentials"
+    assert result["errors"] == {"base": "unexpected_step"}
+    flow.hass.config_entries.async_update_entry.assert_not_called()
+    assert session.detached
 
 
 @pytest.mark.asyncio

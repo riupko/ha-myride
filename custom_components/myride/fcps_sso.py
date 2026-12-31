@@ -11,7 +11,9 @@ name, password, codes, session or tokens, or the device identifier.
 """
 import json
 import logging
+import re
 import secrets
+from http.cookies import CookieError
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -41,6 +43,9 @@ API_HEADERS = {"Accept-API-Version": "resource=2.1, protocol=1.0", "Content-Type
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-MyRide"
 DEVICE_NAME = "Home Assistant"
 TIMEOUT = aiohttp.ClientTimeout(total=30)
+# A legal cookie and header name (an RFC 9110 token): the session cookie name from server info is
+# used as both.
+_TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
 
 
 class Outcome(Enum):
@@ -295,14 +300,19 @@ class FcpsSignIn:
             cookie_name = info.get("cookieName") if isinstance(info, dict) else None
             if not isinstance(cookie_name, str) or not cookie_name:
                 return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "server info without a cookie name"))
+            if not _TOKEN.fullmatch(cookie_name):
+                # Neither a cookie nor a header can carry it, so nothing is sent with it.
+                return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "server info with an illegal cookie name"))
             self._jar.update_cookies({cookie_name: token_id}, response_url=URL(f"https://{AM_HOST}/"))
             return await self._redeem(api)
         except _Stop as stop:
             return self._report(stop.result)
+        except CookieError:
+            return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "server info with an illegal cookie name"))
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             return self._report(SignInResult(Outcome.CANNOT_CONNECT, type(err).__name__))
         finally:
-            if cookie_name:
+            if isinstance(cookie_name, str) and _TOKEN.fullmatch(cookie_name):
                 await self._logout(cookie_name, token_id)
 
     async def _redeem(self, api) -> SignInResult:
@@ -344,5 +354,6 @@ class FcpsSignIn:
         try:
             async with await self._request("post", LOGOUT_URL, headers={**API_HEADERS, cookie_name: token_id}) as resp:
                 _LOGGER.debug("FCPS session logged out: %s", resp.status)
-        except (_Stop, aiohttp.ClientError, TimeoutError) as err:
+        except Exception as err:  # pylint: disable=broad-except
+            # Best effort: the sign-in's result stands whatever happens here.
             _LOGGER.debug("FCPS session logout failed: %s", type(err).__name__)

@@ -16,6 +16,7 @@ from custom_components.myride.fcps_sso import FcpsSignIn, Outcome, device_profil
 from tests.fakes import (
     FCPS_AUTHENTICATE,
     FCPS_LOGOUT,
+    FCPS_SERVERINFO,
     FCPS_SUCCESS,
     MYRIDE_AUTHORIZE,
     FakeResponse,
@@ -254,6 +255,37 @@ async def test_malformed_code_step_stops_cleanly():
     # Stopped before asking for a code, so the user isn't asked for one that can't be sent.
     assert (started.outcome, started.detail, started.pending) == (Outcome.UNEXPECTED_STEP, "malformed callback", None)
     assert len(session.posted_json(FCPS_AUTHENTICATE)) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cookie_name", ["bad name", "a=b", "x\ny", "a:b", "[x]", "café"])
+async def test_illegal_cookie_name_stops_cleanly(cookie_name):
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+    routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=200, json_data={"cookieName": cookie_name})]
+    session = ScriptedSession(routes)
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert (result.outcome, result.detail) == (Outcome.UNEXPECTED_STEP, "server info with an illegal cookie name")
+    api.async_exchange_code.assert_not_awaited()
+    # Nothing goes out with the illegal name: no redirects and no logout header built from it.
+    assert [(m, u.split("?")[0]) for m, u, kw in session.requests][-1] == ("GET", FCPS_SERVERINFO)
+
+
+@pytest.mark.asyncio
+async def test_logout_failure_of_any_kind_does_not_escape():
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+
+    def broken_logout(url, kwargs):
+        raise ValueError("bad header")
+
+    routes[("POST", FCPS_LOGOUT)] = [broken_logout]
+    session = ScriptedSession(routes)
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert result.outcome is Outcome.SIGNED_IN
 
 
 @pytest.mark.asyncio
