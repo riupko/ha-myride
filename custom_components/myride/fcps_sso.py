@@ -12,6 +12,11 @@ Each AM endpoint needs its own Accept-API-Version and answers 404 to any other: 
 sessions logout uses resource=3.1, protocol=1.0 (ForgeRock's documented version, not yet confirmed
 against FCPS; a failed logout doesn't change the sign-in's result).
 
+The logout names the session by its cookie name, which only server info gives. When server info
+fails (an error status, no cookie name, an illegal one, or a network error), the journey's session
+can't be logged out: FCPS ends it on its own when it times out, and a retry later starts a new one.
+That session is never logged or stored, and the client logs at INFO that it ended without a logout.
+
 All AM endpoints share one status rule: 200 goes on; 5xx, 429 and 408 are tried again later
 (CANNOT_CONNECT); a 401 on the journey is a rejected password, or code at the code step; any other
 status, such as the 404 a wrong API version gets, stops automatic sign-in (UNEXPECTED_STEP), since
@@ -365,6 +370,9 @@ class FcpsSignIn:
         finally:
             if isinstance(cookie_name, str) and _usable_cookie_name(cookie_name):
                 await self._logout(cookie_name, token_id)
+            else:
+                # The logout needs the cookie name from server info (see the module docstring).
+                _LOGGER.info("FCPS sign-in ended without a logout; FCPS ends the session when it times out")
 
     async def _redeem(self, api) -> SignInResult:
         state = secrets.token_hex(16)

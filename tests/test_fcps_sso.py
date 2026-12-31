@@ -538,6 +538,42 @@ async def test_fcps_cookie_and_the_clients_copy_send_one_session_cookie():
     assert _sent_cookie(session, FCPS_AM_AUTHORIZE) == "0a1b2c3d4e5f607=sso-token-1"
 
 
+NO_LOGOUT = "FCPS sign-in ended without a logout; FCPS ends the session when it times out"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "server_info",
+    [
+        FakeResponse(status=404, json_data={"code": 404}),
+        FakeResponse(status=503, json_data={"code": 503}),
+        fcps_serverinfo({"domains": []}),  # no cookie name
+        fcps_serverinfo({"cookieName": "bad name"}),
+    ],
+)
+async def test_sign_in_without_a_logout_says_so_without_secrets(caplog, server_info):
+    caplog.set_level(logging.INFO, logger="custom_components.myride.fcps_sso")
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+    routes[("GET", FCPS_SERVERINFO)] = [server_info]
+    session = ScriptedSession(routes)
+
+    await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.INFO][-1] == NO_LOGOUT
+    assert "sso-token-1" not in caplog.text
+    assert not any(u.startswith(FCPS_LOGOUT) for m, u, kw in session.requests)
+
+
+@pytest.mark.asyncio
+async def test_sign_in_with_a_logout_does_not_say_it_has_none(caplog):
+    caplog.set_level(logging.DEBUG, logger="custom_components.myride.fcps_sso")
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+
+    await _client(session).async_start(USER, PASSWORD, DEVICE_ID, _api())
+
+    assert NO_LOGOUT not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_logout_is_accepted_with_the_sessions_api_version(caplog):
     caplog.set_level(logging.DEBUG, logger="custom_components.myride.fcps_sso")
