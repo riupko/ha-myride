@@ -257,7 +257,9 @@ class MyRideOptionsFlow(config_entries.OptionsFlow):
             self._release()
             self._username = user_input[CONF_USERNAME].strip()
             self._password = user_input[CONF_PASSWORD]
-            self._device_id = new_device_id()
+            # One device ID per Home Assistant: the stored one, else one kept for this flow's retries,
+            # so retries and changes don't leave more "Home Assistant" devices in the FCPS account.
+            self._device_id = self.config_entry.data.get(CONF_FCPS_DEVICE_ID) or self._device_id or new_device_id()
             self._session = async_create_clientsession(self.hass, auto_cleanup=False, cookie_jar=aiohttp.CookieJar())
             self._client = FcpsSignIn(self._session, self._session.cookie_jar)
             self._api = MyRideAPI(session=async_get_clientsession(self.hass), site=FCPS_SITE)

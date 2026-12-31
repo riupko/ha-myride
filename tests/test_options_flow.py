@@ -1,5 +1,6 @@
 """The "Automatic sign-in" options of an FCPS entry: set it up with the FCPS user name, password and
 one authenticator code, change it, or turn it off."""
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -250,6 +251,60 @@ async def test_account_for_another_district_is_not_saved(mock_api_class):
 
     assert result["errors"] == {"base": "wrong_account"}
     flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
+OTHER_DEVICE_ID = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+def _profile_ids(session):
+    """The device identifiers a session sent in its device-profile steps."""
+    ids = []
+    for body in session.posted_json(FCPS_AUTHENTICATE):
+        for callback in (body or {}).get("callbacks", []):
+            if callback["type"] == "DeviceProfileCallback":
+                ids.append(json.loads(callback["input"][0]["value"])["identifier"])
+    return ids
+
+
+@pytest.mark.asyncio
+@patch("custom_components.myride.config_flow.MyRideAPI")
+async def test_retry_after_a_wrong_password_keeps_the_device_id(mock_api_class):
+    _exchange_api(mock_api_class)
+    rejected = ScriptedSession(
+        {("POST", FCPS_AUTHENTICATE): journey(fcps_credentials_step(), fcps_device_step()) + [FakeResponse(status=401, json_data={"code": 401})]}
+    )
+    accepted = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+    flow, _ = _flow(BASE_DATA)
+
+    with patch("custom_components.myride.config_flow.async_create_clientsession", side_effect=[rejected, accepted]), patch(
+        "custom_components.myride.config_flow.new_device_id", side_effect=[DEVICE_ID, OTHER_DEVICE_ID]
+    ), patch("custom_components.myride.config_flow.ir"):
+        first = await flow.async_step_credentials({"username": USER, "password": "wrong"})
+        assert first["errors"] == {"base": "invalid_auth"}
+        result = await flow.async_step_credentials({"username": USER, "password": PASSWORD})
+
+    assert result["type"] == "create_entry"
+    assert _profile_ids(rejected) == [DEVICE_ID]
+    assert _profile_ids(accepted) == [DEVICE_ID]
+    assert flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]["fcps_device_id"] == DEVICE_ID
+
+
+@pytest.mark.asyncio
+@patch("custom_components.myride.config_flow.MyRideAPI")
+async def test_changing_the_sign_in_keeps_the_stored_device_id(mock_api_class):
+    _exchange_api(mock_api_class)
+    session = ScriptedSession(fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS))
+    flow, _ = _flow(AUTO_DATA)
+
+    with patch("custom_components.myride.config_flow.async_create_clientsession", return_value=session), patch(
+        "custom_components.myride.config_flow.new_device_id", return_value=OTHER_DEVICE_ID
+    ), patch("custom_components.myride.config_flow.ir"):
+        result = await flow.async_step_credentials({"username": USER, "password": "new-password"})
+
+    assert result["type"] == "create_entry"
+    assert _profile_ids(session) == [DEVICE_ID]
+    saved = flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert (saved["fcps_password"], saved["fcps_device_id"]) == ("new-password", DEVICE_ID)
 
 
 @pytest.mark.asyncio
