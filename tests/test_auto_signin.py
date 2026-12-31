@@ -13,6 +13,7 @@ from custom_components.myride.api import MyRideAPIError, MyRideAuthError
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from tests.fakes import (
     FCPS_AUTHENTICATE,
+    FCPS_SERVERINFO,
     FCPS_SUCCESS,
     FakeResponse,
     ScriptedSession,
@@ -239,6 +240,23 @@ async def test_rejected_password_is_not_tried_again_until_fixed():
     assert len(h.used) == 1
     # The manual-sign-in warning still shows.
     assert h.issues()["signin_expiring_entry-1"]["translation_key"] == "signin_expiring"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, repair, blocked",
+    [(503, "auto_signin_cannot_connect", None), (404, "auto_signin_unexpected", "unexpected_step")],
+)
+async def test_server_info_error_status_is_retried_only_when_transient(status, repair, blocked):
+    routes = _remembered()
+    routes[("GET", FCPS_SERVERINFO)] = [FakeResponse(status=status, json_data={"code": status})]
+    h = Harness(routes)
+
+    await h.update(IN_WINDOW)
+
+    assert h.issues()["auto_signin_entry-1"]["translation_key"] == repair
+    assert h.entry.data.get("fcps_signin_blocked") == blocked
+    h.api.async_exchange_code.assert_not_awaited()
 
 
 @pytest.mark.asyncio

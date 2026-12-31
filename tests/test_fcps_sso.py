@@ -318,6 +318,33 @@ async def test_ordinary_cookie_name_signs_in_and_logs_out(cookie_name):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, outcome",
+    [
+        (404, Outcome.UNEXPECTED_STEP),
+        (400, Outcome.UNEXPECTED_STEP),
+        (500, Outcome.CANNOT_CONNECT),
+        (503, Outcome.CANNOT_CONNECT),
+    ],
+)
+async def test_server_info_error_status_stops_cleanly(status, outcome):
+    routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
+    # FCPS's error body, which has no cookie name.
+    routes[("GET", FCPS_SERVERINFO)] = [
+        FakeResponse(status=status, json_data={"code": status, "reason": "Error", "message": "Error"})
+    ]
+    session = ScriptedSession(routes)
+    api = _api()
+
+    result = await _client(session).async_start(USER, PASSWORD, DEVICE_ID, api)
+
+    assert (result.outcome, result.detail) == (outcome, f"server info status {status}")
+    api.async_exchange_code.assert_not_awaited()
+    # No redirects follow, and with no cookie name there's no logout to send.
+    assert [(m, u.split("?")[0]) for m, u, kw in session.requests][-1] == ("GET", FCPS_SERVERINFO)
+
+
+@pytest.mark.asyncio
 async def test_logout_failure_of_any_kind_does_not_escape():
     routes = fcps_routes(fcps_credentials_step(), fcps_device_step(), FCPS_SUCCESS)
 

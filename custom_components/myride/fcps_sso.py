@@ -309,7 +309,13 @@ class FcpsSignIn:
         cookie_name = None
         try:
             async with await self._request("get", SERVERINFO_URL, headers=API_HEADERS) as resp:
-                info = await resp.json(content_type=None)
+                status = resp.status
+                info = await resp.json(content_type=None) if status == 200 else None
+            if status >= 500:
+                # FCPS is having trouble: worth trying again later.
+                return self._report(SignInResult(Outcome.CANNOT_CONNECT, f"server info status {status}"))
+            if status != 200:
+                return self._report(SignInResult(Outcome.UNEXPECTED_STEP, f"server info status {status}"))
             cookie_name = info.get("cookieName") if isinstance(info, dict) else None
             if not isinstance(cookie_name, str) or not cookie_name:
                 return self._report(SignInResult(Outcome.UNEXPECTED_STEP, "server info without a cookie name"))
