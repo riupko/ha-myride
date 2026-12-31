@@ -62,6 +62,21 @@ def test_config_flow_offers_the_options():
     assert isinstance(MyRideConfigFlow.async_get_options_flow(MagicMock()), MyRideOptionsFlow)
 
 
+@pytest.mark.parametrize(
+    "data, supported",
+    [
+        (BASE_DATA, True),
+        ({**BASE_DATA, "signin_site": "generic"}, False),
+        ({"district_id": "district-1", "refresh_token": "refresh-old"}, False),  # before the site choice
+    ],
+)
+def test_only_fcps_entries_show_configure(data, supported):
+    entry = MagicMock()
+    entry.data = data
+
+    assert MyRideConfigFlow.async_supports_options_flow(entry) is supported
+
+
 @pytest.mark.asyncio
 async def test_only_fcps_entries_have_automatic_sign_in():
     flow, _ = _flow({**BASE_DATA, "signin_site": "generic"})

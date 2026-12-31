@@ -70,6 +70,12 @@ class MyRideConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Options: automatic sign-in for FCPS entries."""
         return MyRideOptionsFlow()
 
+    @classmethod
+    @callback
+    def async_supports_options_flow(cls, config_entry: config_entries.ConfigEntry) -> bool:
+        """Show Configure only on FCPS entries: automatic sign-in is their only option."""
+        return config_entry.data.get(CONF_SIGNIN_SITE) == FCPS_SITE
+
     def __init__(self) -> None:
         """Initialize config flow."""
         self._refresh_token: Optional[str] = None
